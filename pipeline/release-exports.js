@@ -59,8 +59,16 @@ const plextracReportUrl = (clientId, reportId) => `${PLEXTRAC_BASE}/client/${cli
  * @param {string} args.reportName
  * @param {string} [args.channel]    release announcement channel — problems go there
  * @param {string} [args.threadTs]   its thread anchor
+ * @param {string|null} [args.version]  added to every filename ("... version 1.2.pdf") -
+ *                                   manual re-exports (pipeline/report-reexport.js)
+ * @param {string} [args.reason='release']  what made the files, for the Plextrac artifact description
+ * @param {boolean} [args.drive=true]  false = file on Plextrac only, not in Drive
+ * @returns {Promise<{summary: object, problems: string[]}>}
  */
-async function runReleaseExports({ clientId, reportId, clientName, reportName, channel, threadTs }) {
+async function runReleaseExports({
+  clientId, reportId, clientName, reportName, channel, threadTs,
+  version = null, reason = 'release', drive = true,
+}) {
   return withTaskLock(`release-exports:${reportId}`, async () => {
     const startedAt = new Date();
     const problems = [];
@@ -76,7 +84,9 @@ async function runReleaseExports({ clientId, reportId, clientName, reportName, c
     try {
       // 1. Where this release's files go — resolved once, used by every upload below.
       let folderId = null;
-      if (reportExport.isConfigured()) {
+      if (!drive) {
+        log.info('Release export: Drive filing skipped — asked for Plextrac only', { report_id: reportId });
+      } else if (reportExport.isConfigured()) {
         try {
           folderId = await reportExport.resolveReleaseFolder({ clientName, exportedAt: startedAt });
           log.info('Release export: Drive folder ready', {
@@ -100,7 +110,7 @@ async function runReleaseExports({ clientId, reportId, clientName, reportName, c
 
       // 2. Make the documents: the full report, the executive summary, the letter —
       // each rendering on its own as soon as its data is in.
-      const documents = await clientDocuments.startClientDocuments(job).catch((err) => {
+      const documents = await clientDocuments.startClientDocuments({ ...job, version }).catch((err) => {
         log.error('Release export: documents FAILED', { report_id: reportId, reason: err.message });
         problems.push(`The report documents could not be generated: ${err.message}`);
         return [];
@@ -127,7 +137,7 @@ async function runReleaseExports({ clientId, reportId, clientName, reportName, c
         }
 
         const published = await clientDocuments.publishClientDocument({
-          document, folderId, clientId: job.clientId, reportId: job.reportId,
+          document, folderId, clientId: job.clientId, reportId: job.reportId, reason,
         });
         if (published.driveFile) {
           filed.drive++;
@@ -168,6 +178,7 @@ async function runReleaseExports({ clientId, reportId, clientName, reportName, c
         ':warning: Some release documents need doing by hand:\n'
         + problems.map((p) => `• ${p}`).join('\n'));
     }
+    return { summary, problems };
   });
 }
 

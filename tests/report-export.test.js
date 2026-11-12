@@ -20,7 +20,7 @@ slack.postMessage = async (channel, text) => { replies.push({ channel, threadTs:
 
 const {
   resolveReleaseFolder, releaseFolderPath, postToThread, monthLabel, monthFolder, documentFilename,
-  exportTimestamp, clientFolderName, safeFilename, looksLikePdf,
+  exportTimestamp, clientFolderName, safeFilename, looksLikePdf, versionLabel,
 } = require('../pipeline/report-export');
 
 let passed = 0, failed = 0;
@@ -157,6 +157,36 @@ const eq = (a, b) => assert.deepStrictEqual(a, b);
 
   await test('defaults to now', () => {
     eq(documentFilename('Executive Summary Report').startsWith('Executive Summary Report 20'), true);
+  });
+
+  await test('a re-export adds " version <v>" after the timestamp', () => {
+    eq(documentFilename('Executive Summary Report', { date: new Date('2026-10-16T17:21:57Z'), tz: 'Europe/London', version: '1.2' }),
+      'Executive Summary Report 2026-10-16 18-21-57 version 1.2.pdf');
+  });
+
+  await test('no version (or a blank one) leaves the release filename unchanged', () => {
+    const date = new Date('2026-09-26T13:30:05Z');
+    for (const version of [undefined, null, '', '   ', '<p><br></p>']) {
+      eq(documentFilename('Letter of Attestation', { date, tz: 'UTC', version }), 'Letter of Attestation 2026-09-26 13-30-05.pdf');
+    }
+  });
+
+  console.log('\nversionLabel:');
+
+  await test('reads the version however it was typed', () => {
+    for (const typed of ['1.2', ' 1.2 ', 'v1.2', 'V 1.2', 'Version 1.2', 'version: 1.2'.replace(':', ''), '<p>1.2</p>', 'Ver. 1.2']) {
+      eq(versionLabel(typed), '1.2');
+    }
+    eq(versionLabel(2), '2');
+  });
+
+  await test('strips anything a filename cannot hold, and caps the length', () => {
+    eq(versionLabel('1.2/final'), '1.2 final');
+    eq(versionLabel('1'.repeat(50)).length, 20);
+  });
+
+  await test('is null when nothing is left', () => {
+    for (const blank of [null, undefined, '', 'v', 'Version', '<p>&nbsp;</p>']) eq(versionLabel(blank), null);
   });
 
   console.log('\nclientFolderName:');

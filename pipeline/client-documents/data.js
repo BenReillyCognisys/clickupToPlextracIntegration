@@ -8,6 +8,9 @@
 //                      of attestation to count the open ones. The executive summary and the letter
 //                      are client-facing summaries, so the finding write-ups never
 //                      reach their renderer at all.
+//   key-points         KEY_POINT_FINDING_KEYS - the summary keys plus each finding's
+//                      description, for the configuration review report's Key Points
+//                      table. No technical details, recommendations or evidence.
 //   full               FULL_FINDING_KEYS - the write-up as well (description, technical
 //                      details, recommendations, references, CVSS score, affected
 //                      assets), for the full report. Nothing else: no comments,
@@ -29,6 +32,7 @@ const REPORT_KEYS = [
 ];
 const CLIENT_KEYS = ['name', 'tags', 'custom_field', 'custom_fields', 'fields'];
 const FINDING_KEYS = ['title', 'severity', 'status'];
+const KEY_POINT_FINDING_KEYS = [...FINDING_KEYS, 'description'];
 const FULL_FINDING_KEYS = [
   'flaw_id', 'title', 'severity', 'status', 'description', 'recommendations', 'references',
   'fields', 'risk_score', 'affected_assets', 'tags',
@@ -100,6 +104,32 @@ function findingSummary(findings) {
   return summary;
 }
 
+// The configuration review report's "Overall Security Posture", best first. `key` is
+// what the CLI takes (--posture), `label` what the report prints.
+const POSTURES = [
+  { key: 'strong', label: 'Strong' },
+  { key: 'moderate', label: 'Moderate' },
+  { key: 'requires-attention', label: 'Requires Attention' },
+  { key: 'weak', label: 'Weak' },
+];
+
+// "Requires Attention", "requires_attention", " WEAK " → the POSTURES entry, or null.
+function parsePosture(value) {
+  const key = String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return POSTURES.find((p) => p.key === key) || null;
+}
+
+// The posture the finding counts point to, from a FINDING_SUMMARY: any Critical is
+// Weak, else any High is Requires Attention, else any Medium is Moderate, else Strong
+// (Low and Informational only, or nothing found).
+function postureFromSummary(summary) {
+  const n = (sev) => summary?.[sev]?.total || 0;
+  if (n('critical')) return POSTURES[3];
+  if (n('high')) return POSTURES[2];
+  if (n('medium')) return POSTURES[1];
+  return POSTURES[0];
+}
+
 // Characters no font can draw: C0 controls other than tab and newlines, DEL, and the
 // C1 block (U+0080-U+009F), raw or as numeric references (&#8; &#x84;). WeasyPrint
 // prints each as a box and logs a warning per character. C1 is almost always
@@ -169,13 +199,22 @@ function reduceFullFinding(f) {
  * @param {Array}  args.findings      normalised list rows ('summary') or full finding
  *                                    records ('full')
  * @param {Date}   args.exportedAt    the release's export time (issue date)
- * @param {'summary'|'full'} [args.detail='summary']  how much of each finding to pass:
- *                                    FINDING_KEYS or FULL_FINDING_KEYS
+ * @param {'summary'|'key-points'|'full'} [args.detail='summary']  how much of each
+ *                                    finding to pass: FINDING_KEYS,
+ *                                    KEY_POINT_FINDING_KEYS or FULL_FINDING_KEYS
  * @param {object|null} [args.retest] the letter of attestation's retest details
  *                                    (./retest templateRetest); the letter is the
  *                                    retest version when they are set
+ * @param {boolean} [args.posture=false]  the configuration review report: add
+ *                                    REPORT_INFO.security_posture, worked out from the
+ *                                    finding counts (postureFromSummary)
+ * @param {string|null} [args.postureOverride]  a POSTURES key set by hand (--posture),
+ *                                    used instead of the counts
  */
-function templateContext({ report, clientRecord, findings, exportedAt, detail = 'summary', retest = null }) {
+function templateContext({
+  report, clientRecord, findings, exportedAt, detail = 'summary', retest = null,
+  posture = false, postureOverride = null,
+}) {
   const REPORT_INFO = pick(report, REPORT_KEYS);
   REPORT_INFO.export_datetime_us = exportDatetimeUs(exportedAt);
   REPORT_INFO.issue_date = issueDateLong(exportedAt);
@@ -183,12 +222,25 @@ function templateContext({ report, clientRecord, findings, exportedAt, detail = 
   const startUs = startDateUs(report?.start_date);
   if (startUs) REPORT_INFO.start_date_us = startUs;
   const included = bySeverity(findings);
+  const FINDING_SUMMARY = findingSummary(included);
+
+  if (posture || postureOverride) {
+    const set = postureOverride ? parsePosture(postureOverride) : null;
+    if (postureOverride && !set) throw new Error(`unknown security posture "${postureOverride}"`);
+    const chosen = set || postureFromSummary(FINDING_SUMMARY);
+    REPORT_INFO.security_posture = { key: chosen.key, label: chosen.label, source: set ? 'set' : 'counts' };
+  }
+
+  const reduce = {
+    full: reduceFullFinding,
+    'key-points': (f) => pick(f, KEY_POINT_FINDING_KEYS),
+  }[detail] || ((f) => pick(f, FINDING_KEYS));
 
   return printable({
     REPORT_INFO,
     CLIENT_INFO: pick(clientRecord, CLIENT_KEYS),
-    FINDINGS: included.map((f) => (detail === 'full' ? reduceFullFinding(f) : pick(f, FINDING_KEYS))),
-    FINDING_SUMMARY: findingSummary(included),
+    FINDINGS: included.map(reduce),
+    FINDING_SUMMARY,
   });
 }
 
@@ -196,7 +248,11 @@ module.exports = {
   REPORT_KEYS,
   CLIENT_KEYS,
   FINDING_KEYS,
+  KEY_POINT_FINDING_KEYS,
   FULL_FINDING_KEYS,
+  POSTURES,
+  parsePosture,
+  postureFromSummary,
   exportDatetimeUs,
   issueDateLong,
   startDateUs,

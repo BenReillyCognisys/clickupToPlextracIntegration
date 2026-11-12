@@ -595,6 +595,21 @@ pre {
   background: #F4F7FD; border-left: 2pt solid var(--rule-head); line-height: 1.35;
 }
 
+/* Tables from Plextrac rich text (Scope's In-Scope URLs, tables in a write-up).
+   A table cell is never narrower than its longest unbreakable string, so a long
+   URL with a query string pushed the Scope table to ~24cm, off the 17cm page.
+   overflow-wrap: anywhere lets the cell break it (break-word does not shrink the
+   column in WeasyPrint), and width: auto overrides any width Plextrac's editor
+   saved inline. Do not add word-wrap here: it is an alias of overflow-wrap, and
+   declared after it, it puts the value back to break-word. The figure Plextrac
+   wraps a table in keeps the browser's 40px side margins, which pushed the
+   table right; it gets the paragraph spacing instead. The template's own
+   fixed-width tables are left alone. */
+figure.table { width: auto !important; margin: 0 0 16pt; }
+table:not(.finding-head):not(.rating) { width: auto !important; max-width: 100%; }
+table:not(.finding-head):not(.rating) td,
+table:not(.finding-head):not(.rating) th { overflow-wrap: anywhere; }
+
 /* A note the template emits when PlexTrac data is missing. */
 .tpl-note { color: #B00020; }
 

@@ -22,6 +22,10 @@ these steps:
 Success is silent in Slack. Anything that fails is listed in the release
 announcement's thread, saying what needs doing by hand.
 
+The **Configuration Review Report** (CIS benchmark reviews) uses the same data and
+renderer but isn't made on release. It is run from the CLI: see
+[config-review-report.md](config-review-report.md).
+
 ## Switching a document on or off
 
 Each document has its own switch in `.env`:
@@ -233,6 +237,19 @@ A re-release makes a new set of files with a new timestamp. Nothing is overwritt
 sudo apt install python3-venv libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0
 npm install
 npm run setup:renderer        # creates renderer/.venv with the pinned Jinja2 + WeasyPrint
+```
+
+## Setup (Windows, for local PDF previews)
+
+`npm run setup:renderer` is Linux-only. On Windows, get Pango from MSYS2 and create the venv by hand (PowerShell):
+
+```
+winget install --id MSYS2.MSYS2 -e
+C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm mingw-w64-ucrt-x86_64-pango"
+[Environment]::SetEnvironmentVariable('WEASYPRINT_DLL_DIRECTORIES','C:\msys64\ucrt64\bin','User')
+python -m venv renderer\.venv
+renderer\.venv\Scripts\python.exe -m pip install -r renderer\requirements.txt
+renderer\.venv\Scripts\python.exe renderer\render.py --check   # in a new terminal; expect "ok": true
 ```
 
 At startup the service checks the renderer and logs one of these lines:

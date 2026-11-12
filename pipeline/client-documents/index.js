@@ -181,7 +181,7 @@ async function fullReportContext({ clientId, reportId, loaded, exportedAt }) {
 
 // Renders one document in its own renderer process, once its data is ready. Never
 // rejects: any failure is the document's { ok: false, error }.
-async function makeDocument({ doc, data: ready, reportId, exportedAt, output }) {
+async function makeDocument({ doc, data: ready, reportId, exportedAt, output, version }) {
   let source;
   try {
     source = await ready;
@@ -210,7 +210,7 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output }) 
   if (!r.ok) return { doc, ok: false, error: `Rendering failed: ${r.error}` };
   const made = {
     doc, ok: true, buffer: r.buffer, warnings: r.warnings,
-    filename: documentFilename(doc.filename || doc.name, { date: exportedAt, tz: TZ, format: output }),
+    filename: documentFilename(doc.filename || doc.name, { date: exportedAt, tz: TZ, format: output, version }),
   };
   if (source.screenshots) {
     made.screenshots = { inlined: source.screenshots.inlined, missing: source.screenshots.missing.length };
@@ -233,6 +233,8 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output }) 
  * @param {Array}  [args.documents]         defaults to config/client-documents.js
  * @param {'pdf'|'html'} [args.output='pdf']
  * @param {boolean} [args.respectSwitches=true]  false = make switched-off documents too (previews)
+ * @param {string|null} [args.version]    the report's version, added to every filename
+ *                                       ("... <timestamp> version 1.2.pdf") - manual re-exports
  * @returns {Promise<Array<Promise<{doc, ok: boolean, buffer?: Buffer, filename?: string,
  *   warnings?: string[], notices?: string[], screenshots?: object, error?: string}>>>}
  *   one promise per active document, in config order, each settling when that document
@@ -244,7 +246,7 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output }) 
  *   resolves to [] without contacting Plextrac.
  */
 async function startClientDocuments({
-  clientId, reportId, exportedAt, documents, output = 'pdf', respectSwitches = true,
+  clientId, reportId, exportedAt, documents, output = 'pdf', respectSwitches = true, version = null,
 }) {
   const docs = activeDocuments(documents, { reportId, respectSwitches });
   if (!docs.length) return [];
@@ -261,7 +263,7 @@ async function startClientDocuments({
     sources.retest = retestContext({ reportId, loaded, exportedAt });
   }
 
-  return docs.map((doc) => makeDocument({ doc, data: sources[sourceOf(doc)], reportId, exportedAt, output }));
+  return docs.map((doc) => makeDocument({ doc, data: sources[sourceOf(doc)], reportId, exportedAt, output, version }));
 }
 
 /**
@@ -274,8 +276,8 @@ async function generateClientDocuments(args) {
 
 // Uploads to the report's Artifacts tab, then reads the tab back to confirm the file
 // really is attached to THIS report before calling it done.
-async function uploadArtifactVerified({ clientId, reportId, document }) {
-  const description = `${document.doc.name} - generated automatically on release`;
+async function uploadArtifactVerified({ clientId, reportId, document, reason = 'release' }) {
+  const description = `${document.doc.name} - generated automatically on ${reason}`;
   const id = await api.uploadReportArtifact(clientId, reportId, {
     buffer: document.buffer, filename: document.filename, contentType: PDF_MIME, description,
   });
@@ -295,9 +297,10 @@ async function uploadArtifactVerified({ clientId, reportId, document }) {
  * @param {string|null} args.folderId     the release's resolved Drive folder; null skips Drive
  * @param {number|string} args.clientId
  * @param {number|string} args.reportId
+ * @param {string} [args.reason='release']  what made it, for the artifact description
  * @returns {Promise<{driveFile: object|null, artifactId: string|null, errors: string[]}>}
  */
-async function publishClientDocument({ document, folderId, clientId, reportId }) {
+async function publishClientDocument({ document, folderId, clientId, reportId, reason }) {
   const out = { driveFile: null, artifactId: null, errors: [] };
 
   await Promise.all([
@@ -306,7 +309,7 @@ async function publishClientDocument({ document, folderId, clientId, reportId })
       overwrite: false, // a same-named file can only be another release's
     }).then((r) => { out.driveFile = r; }, (err) => { out.errors.push(`Drive upload failed: ${err.message}`); }),
 
-    ARTIFACTS_ENABLED && uploadArtifactVerified({ clientId, reportId, document })
+    ARTIFACTS_ENABLED && uploadArtifactVerified({ clientId, reportId, document, reason })
       .then((id) => { out.artifactId = id; }, (err) => { out.errors.push(`Plextrac artifact upload failed: ${err.message}`); }),
   ]);
 

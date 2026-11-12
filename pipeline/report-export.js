@@ -128,12 +128,26 @@ function exportTimestamp(date = new Date(), tz = REPORTS_TZ) {
   return `${v('year')}-${v('month')}-${v('day')} ${v('hour')}-${v('minute')}-${v('second')}`;
 }
 
-// "<name> <timestamp>.<ext>". The client is carried by the folder, and the timestamp
-// makes every export its own file: a re-release adds a new copy next to the old one
-// rather than overwriting it. Every document filed for one release shares the one
-// timestamp, so they read as a set.
-function documentFilename(name, { date = new Date(), tz = REPORTS_TZ, format = 'pdf' } = {}) {
-  return `${safeFilename(name, 'Document')} ${exportTimestamp(date, tz)}.${format}`;
+// "1.2" from a report's Version field as people type it: "1.2", "v1.2", "Version 1.2",
+// or rich text "<p>1.2</p>". Null when there is nothing left.
+function versionLabel(value) {
+  const text = String(value ?? '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .trim()
+    .replace(/^(version|ver\.?|v)\s*/i, '');
+  const cleaned = safeFilename(text, '');
+  return cleaned ? cleaned.slice(0, 20).trim() : null;
+}
+
+// "<name> <timestamp>.<ext>", or "<name> <timestamp> version <v>.<ext>" for a manual
+// re-export (scripts/reexport-report.js). The client is carried by the folder, and the
+// timestamp makes every export its own file: a re-release adds a new copy next to the
+// old one rather than overwriting it. Every document filed for one release shares the
+// one timestamp, so they read as a set.
+function documentFilename(name, { date = new Date(), tz = REPORTS_TZ, format = 'pdf', version = null } = {}) {
+  const v = versionLabel(version);
+  return `${safeFilename(name, 'Document')} ${exportTimestamp(date, tz)}${v ? ` version ${v}` : ''}.${format}`;
 }
 
 // Timestamps claimed per Drive folder: "<folderId>|<timestamp>".
@@ -236,6 +250,7 @@ module.exports = {
   monthLabel,
   monthFolder,
   documentFilename,
+  versionLabel,
   exportTimestamp,
   clientFolderName,
   safeFilename,

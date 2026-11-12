@@ -104,10 +104,12 @@ def load_weasyprint():
         raise SetupError(f"WeasyPrint is not installed for {sys.executable} ({exc}) - {SETUP_HINT}") from None
     except OSError as exc:
         # WeasyPrint is installed but Pango isn't: cffi can't load the library.
-        raise SetupError(
-            f"WeasyPrint cannot load its system libraries ({exc}) - "
-            "sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0"
-        ) from None
+        if sys.platform == "win32":
+            fix = ("install Pango from MSYS2 (pacman -S mingw-w64-ucrt-x86_64-pango) and set "
+                   "WEASYPRINT_DLL_DIRECTORIES=C:\\msys64\\ucrt64\\bin (see docs/client-documents.md)")
+        else:
+            fix = "sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0"
+        raise SetupError(f"WeasyPrint cannot load its system libraries ({exc}) - {fix}") from None
     return HTML, URLFetcher
 
 
