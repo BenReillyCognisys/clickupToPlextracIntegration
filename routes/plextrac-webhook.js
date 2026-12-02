@@ -351,7 +351,9 @@ async function processStatusChange({ payload, targetCuid, text, actorCuid }) {
       return;
     }
 
-    const ids = await lookup.resolveClientAndReport(parsed).catch(err => {
+    // The cuid tells apart reports that share a name (a merge or re-import leaves
+    // duplicates), so the status read below is the changed report's own.
+    const ids = await lookup.resolveClientAndReport({ ...parsed, cuid: targetCuid }).catch(err => {
       log.error('Failed to resolve client/report IDs for unmapped report', {
         reason: err.message, cuid: targetCuid,
       });
