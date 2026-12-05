@@ -95,9 +95,18 @@ async function postSecondRoundQa({ clientId, clientName, clientUrl, reportName, 
     log.error('Failed to post second-round QA message to Slack', { reason: err.message, report_id: reportId });
   }
 
-  // Same empty-custom-field check the first round runs, reported in this
-  // announcement's thread and @-ing whoever sent the report on for second-round QA.
+  // Second-round AI QA in this announcement's thread: re-checks what changed since the
+  // first round (and the issue counts), with the empty-custom-field check @-ing whoever
+  // sent the report on. QA_SECOND_ROUND_AI=false keeps only the empty-field check.
   // Best-effort and self-logging — it never throws.
+  if (process.env.QA_SECOND_ROUND_AI !== 'false' && clientId && reportId) {
+    // Required here, not at the top: qa-review requires modules that require this one.
+    const { runQaIntoThread } = require('./qa-review');
+    await runQaIntoThread({
+      clientId, reportId, channel: SECOND_ROUND_QA_CHANNEL, threadTs, round: 'second', actorCuid,
+    });
+    return;
+  }
   await postEmptyFieldsNotice({
     report, channel: SECOND_ROUND_QA_CHANNEL, threadTs, actorCuid, reportId, round: 'second',
   });

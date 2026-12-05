@@ -1,362 +1,196 @@
-# Automated QA Review (Plextrac → AI → Plextrac)
+# Automated QA (Plextrac → Claude → Plextrac) and the release check
 
-When a Plextrac report moves to **ready for QA**, Plextrac calls the existing
-`/webhook/plextrac` endpoint. That single handler does two things: it syncs the
-ClickUp task status (its original job) **and** kicks off the AI QA review. The
-review reads the report's **executive summary** and **findings** and reports the
-changes it recommends to a log file and a Slack channel.
+The AI QA reads a whole report the way the client will, and corrects what a client
+should never see: template remnants, wrong client names, narrative issue counts that
+disagree with the findings, typos, half-finished sentences, prose that contradicts the
+report's own data, and a Report Title that doesn't match the testing described. It
+never changes a finding's severity, CVSS, status, assets, tags, technical details or
+any custom field other than Report Title. Anything it isn't sure of, it flags for the
+author instead of editing.
 
-> **First-round QA is report-only.** It does **not** write anything back to
-> Plextrac — no field edits and no change-tracking toggle. It surfaces the
-> suggested changes (and flags) in **#pt-first-round-qa** for a human to apply.
+Before any edit, the whole report is backed up (.ptrac and JSON) to Drive. Every edit
+can be reverted individually or all together, from Slack, the SFE **QA Edits** page,
+or the command line.
 
-There is **no separate QA webhook** — it is integrated into the existing Plextrac
-webhook, so only one webhook needs to be configured in Plextrac.
+When the report is released, the release check reads the finished PDFs before any of
+them reach the client. A document with a problem is **held**: it is filed in Drive, kept
+off Plextrac, and posted in the release thread with the reasons and buttons.
 
-## Flow
+| When | What runs | Where the results go |
+|---|---|---|
+| Report → **Ready For Review** (`PLEXTRAC_QA_STATUS`) | First round: the full review, edits made | #pt-first-round-qa, in the report's thread |
+| Report → **In Review** (`PLEXTRAC_QA_SECOND_STATUS`) | Second round: re-checks only the fields changed since the last run, plus the Executive Summary and Issue Matrix (whose counts depend on the findings) | the second-round announcement's thread in #pt-second-round-qa |
+| `/qa <report link>` in Slack, or **Run QA** in SFE | Ad hoc, apply or check-only | the channel `/qa` was used in (SFE: `SLACK_ADHOC_QA_CHANNEL`, else first-round QA) |
+| Report → **Published** | The release check on the three PDFs (no Plextrac edits) | the release announcement's thread |
 
-```
-Plextrac (status → QA)
-   │  POST /webhook/plextrac        (HMAC-SHA256 signed — existing endpoint)
-   ▼
-routes/plextrac-webhook.js          verify signature → ack 200 → look up mapping by CUID → fetch report
-   ├─ sync ClickUp task status (existing behaviour)
-   ├─ if report status === PLEXTRAC_QA_STATUS → runQaReview(mapping)  [fire-and-forget]
-   │    ▼
-   │    pipeline/qa-review/index.js
-   │      1. fetch report; status gate (PLEXTRAC_QA_STATUS)
-   │      2. resolve canonical client name (Plextrac client record)
-   │      3. post parent msg "Client: {client} - {report} ready for first round of
-   │         QA" to #pt-first-round-qa FIRST (client + report names hyperlinked);
-   │         keep its thread anchor
-   │      4. custom fields: flag any empty required field (deterministic, no AI)
-   │      5. executive summary:  strip formatting → client-name → de-jargon → flag incomplete sentences  (suggestions only — no write-back)
-   │      6. findings:           strip formatting → client-name → flag incomplete sentences               (suggestions only — no write-back)
-   │      7. log every suggestion to LOG_FILE; once QA is fully complete, reply in the
-   │         parent's thread with the AI QA feedback (suggested changes, flags, and
-   │         any empty custom fields @-ing whoever submitted the report)
-   ├─ if report status === PLEXTRAC_QA_SECOND_STATUS → postSecondRoundQa(...)  [fire-and-forget]
-   │    ▼
-   │    pipeline/qa-second-round.js
-   │      post msg "Client: {client} - {report} ready for second round of QA
-   │      {@reviewers}. First QA done by {name}" to #pt-second-round-qa.
-   │      {name} = the actor who moved the report here (they did the first QA),
-   │      resolved cuid → name via lib/plextrac-users. No AI review, no write-back.
-   │      Then re-runs the empty-custom-field check and, if anything is empty,
-   │      replies in that message's thread @-ing the actor.
-   └─ if report status === PLEXTRAC_RELEASED_STATUS → postReleaseAnnouncement(...)  [fire-and-forget]
-        ▼
-        pipeline/qa-released.js
-          edit the report's "approved — ready for release" message into
-          ":white_check_mark: Client: {client} - {report} - Second QA by {approver}
-          - Release by {name} :white_check_mark:" and react to it with a tick.
-          {name} = the actor who released it, resolved cuid → name. No write-back.
-          No approved message on record → the same line is posted as a new message.
-          Then the same empty-custom-field check (louder wording — it has already
-          gone out), and the PDF export to Google Drive, both replied into that
-          thread.
-```
+`QA_MODE=check` makes every automatic run report-only. Runs for the same report never
+overlap: a webhook run and a `/qa` run take turns.
 
-Reaching the second-round status means the first round of QA is **done**, so that
-announcement pings the second-round reviewers (`SLACK_SECOND_ROUND_QA_MENTIONS`,
-default list in `pipeline/qa-second-round.js`) and credits whoever performed it.
-Reaching Approved posts "approved — ready for release" to the ready-for-release
-channel, pinging the publishers, and records that message per report
-(`lib/approved-message-store.js`, MongoDB `approved_announcements`). Reaching the
-released status then **edits that message** rather than posting another: it credits
-the approver ("Second QA by") and whoever released it, swaps the green circles for
-`:white_check_mark:`, and adds a tick reaction. The edit pings no one. A report approved
-before messages were recorded (or whose message was deleted) gets the release line as
-a new message instead, without "Second QA by". The reaction needs the Slack app's
-`reactions:write` scope; without it the release still goes ahead and the log says so.
+## A run, step by step (`pipeline/qa-review/run.js`)
 
-The QA review runs **fire-and-forget** so the (slower, billable) review never
-blocks the fast ClickUp status sync. The report CUID → `{clientId, reportId}`
-mapping reuses the existing MongoDB `task_mappings` collection
-(`lib/task-store.findByCuid`).
+1. **Read** the report, the client record and every finding in full.
+2. **Deterministic checks.** Empty custom fields (the submitter is @-mentioned, as
+   before). `%%VARIABLES%%` that nothing can fill are flagged. Variables that can be
+   filled are filled at render time (see [client-documents.md](client-documents.md)).
+3. **Review** (`review.js`, Claude Opus 5.5). It gets the narratives, each finding's
+   description and recommendations, the Report Title, and the technical details and
+   references as read-only context. It also gets the facts: client name, finding counts
+   (every finding counts, Draft and Closed included), severities, and Report Title. It
+   returns edits, flags, and plain-English suggestions for the Executive Summary. The
+   suggestions are posted in Slack and never applied.
+4. **Code guards** (`guards.js`) on every edit. An edit is rejected if:
+   - Its text isn't found verbatim exactly once. Replace-all is allowed only for remnants,
+     names and typos, and only when reversible.
+   - It changes markup, an image, a `%%VARIABLE%%`, the name Cognisys, or a technical
+     token (IP, URL, hostname, CVE, CWE, version, port, code).
+   - It adds a severity word that contradicts the finding's own severity.
+   - It removes more than half of a sentence.
+   - It is in a standard section (Methodology, Disclaimer, Confidentiality Notice,
+     Limitation: `QA_STANDARD_SECTIONS`) and is anything but a remnant, name or typo fix.
+5. **Independent check** (`verifyEdits`, a second Claude read) of every edit that
+   passed the guards. If either the guards or the check rejects an edit, it isn't made,
+   and it is listed as "considered but not made".
+6. **Backup, then write** (`backup.js`, `apply.js`). Backups go under
+   `QA_BACKUP_DRIVE_FOLDER_ID/QA backups/<client>/<report>/`. If the backup fails, no
+   edits are made. Each field is written only if it still holds what QA read. Findings
+   are written as the full object. A finding with a hyphenated tag is skipped, because
+   Plextrac's save would rewrite the tag.
+7. **Record** (`lib/qa-run-store.js`, MongoDB `qa_runs`, `qa_edits`, `qa_fields`,
+   `qa_flags`). Every edit is stored with its before and after text, each edited field's
+   original and expected text, the field hashes for the next round, and the real cost.
+8. **Slack** (`slack-report.js`): a summary showing cost, backup link, Revert all and
+   Open in SFE. Then each edit with its own Revert button, the flags, the suggestions,
+   and the edits not made.
+
+In the second round, an edit a person has reverted, or whose text they have since
+rewritten, is never proposed again.
+
+**Cost.** Opus 5.5 throughout, with a hard cap of `QA_COST_CAP_GBP` (default £1.50)
+per run. Reaching the cap stops the run and nothing unverified is written. The
+calibration on Usercentrics (11 findings) cost £0.18 for the QA and £0.25 for the
+release check.
+
+## Reverting
+
+A revert puts QA's change back. If the field has changed since QA wrote it, the revert
+is **refused** and you're shown the field before QA, after QA, and now. **Force**
+overwrites the later change. Nothing is lost either way: the full report is in the
+backup taken before QA edited it.
+
+- **Slack:** the Revert button on each edit, Revert all on the summary. Both need your
+  Slack email to match a Plextrac user, and both are posted in the thread.
+- **SFE → QA Edits:** every run, with its edits, flags and suggestions. Revert one, revert
+  all, or start a run. Open to all portal roles. The portal records the signed-in user.
+- **CLI:** `node scripts/qa-revert.js list <reportId>`, `edit <editId> [--force]`,
+  `run <runId> [--force]`.
+
+## The release check (`pipeline/release-qa/`)
+
+On release, all three documents are made first (`pipeline/release-exports.js`) and then
+checked together:
+
+1. **Deterministic checks** (`checks.js`) on each PDF's text, as WeasyPrint laid it out:
+   - Unfilled placeholders such as `(TOTAL ISSUE COUNT)`, and `%%VARIABLES%%`.
+   - Template text, Lorem Ipsum, Jinja left in, and `[INSERT …]` notes.
+   - A letter whose counts disagree with the findings.
+   - A standard letter for a report with **no findings**. This is always held until a
+     person approves the clean-result wording.
+   - Prose issue counts that disagree with the findings are *suspects*: Claude confirms
+     or dismisses them.
+2. **Claude reads the documents as the client** (Opus 5.5). It sees the Executive
+   Summary and the Letter of Attestation as PDFs, page images included, and the full
+   report as text, with the facts. Its blockers hold a document only when the text it
+   quotes really is in that document. Where the problem is in the report's own text,
+   it locates the fix in Plextrac.
+   Only what would mislead or embarrass in front of the client holds a document:
+   placeholders or filler, a wrong or another organisation's name, counts or severities
+   that disagree, an empty or cut-off section, a contradiction about a finding's
+   severity, which findings exist or the type of test. Everything else (a date in
+   evidence, an off-by-one cross-reference, wording) is a note in the thread.
+3. **Per document:**
+   - **Passed:** filed in Drive and on Plextrac, as before.
+   - **Held:** filed in Drive under `<release folder>/Held - not sent to the client/`,
+     **not uploaded to Plextrac**, and recorded in MongoDB `release_holds`.
+
+The release thread then gets the reasons and these buttons (`routes/slack-interactions.js`):
+
+| Button | Who | What |
+|---|---|---|
+| Re-check & publish | anyone with a Plextrac account | re-renders the held documents (after you've fixed Plextrac), checks them again, and publishes what passes |
+| Apply fix | anyone with a Plextrac account | takes a backup, makes the edit in Plextrac (recorded as a QA run, round "release", so it can be reverted), re-renders all three documents, checks them, publishes, and removes the superseded Plextrac artifacts; Drive keeps both copies |
+| Publish anyway | Ben, Punit, Alice (`RELEASE_OVERRIDE_EMAILS`) | the held PDF goes onto Plextrac unchanged |
+| Approve clean-result letter | Ben, Punit, Alice | the letter says "Cognisys Group did not identify any security issues", then is re-checked and published |
+
+If Claude can't be reached, the deterministic checks still decide, unconfirmed prose
+count suspects hold, and the thread says so. If the check can't run at all, every
+document is held. `RELEASE_QA=false` turns the check off, and each document is then
+filed the moment it's made, unchecked, as before. `RELEASE_QA_AI=false` keeps only the
+deterministic checks.
+
+## Slack app setup
+
+- **Interactivity & Shortcuts:** on, Request URL `https://<host>/slack/interactions`.
+- **Slash command** `/qa`: Request URL `https://<host>/slack/commands`, usage hint
+  `<Plextrac report link> [check]`.
+- **Scopes:** `chat:write`, `users:read`, `users:read.email` (to match Slack users to
+  Plextrac users), and `reactions:write` (already used).
+- The bot must be in any channel where `/qa` is used.
 
 ### Pre-integration reports (no CUID mapping)
 
-Reports created **before** the ClickUp integration existed have no row in
-`task_mappings`, so the CUID lookup returns nothing. Rather than dropping these,
-the handler resolves the report another way, runs the QA review as normal, and
-**skips the ClickUp status sync** (there is no task to update).
+Reports created before the ClickUp integration have no row in `task_mappings`. For those,
+the webhook's `text` field must be `%CLIENT_NAME%||%REPORT_NAME%`. The handler resolves
+the IDs by name (`lib/plextrac-lookup.js`), runs QA as normal, and skips the ClickUp
+sync.
 
-Plextrac's webhook **cannot** send the numeric client/report IDs — only the
-`%CLIENT_NAME%` and `%REPORT_NAME%` template variables are substituted
-(`%CLIENT_ID%` / `%REPORT_ID%` come through as literal text). So the webhook's
-**`text` field** must be configured as:
+## Dry runs and calibration
 
-```
-%CLIENT_NAME%||%REPORT_NAME%
-```
+`node scripts/qa-dry-run.js <report link | clientId:reportId> [...]` runs the QA in
+check mode, makes the three documents locally and runs the release check. Every
+Plextrac, Drive and Slack write is blocked in that process
+(`pipeline/qa-review/dry-run.js`). Output is the PDFs, `dry-run.json` and a
+`summary.md`. It spends API credit, about 40–60p a report.
 
-The handler parses those two names out of `text` (split on `||`), then resolves
-the numeric IDs via the API — client name → `clientId` (`listClients`), then
-report name → `reportId` (`listClientReports`) — in `lib/plextrac-lookup.js`.
-The name→id matching uses the same `data[0]=id, data[1]=name` row shape the
-create pipeline already relies on.
+## Settings (`.env`)
 
-If `text` isn't in `<client>||<report>` form, or either name can't be resolved
-to an ID, the handler logs a warning and stops.
-
-## The checks
-
-| Check | Applies to | How | Auto-applied? |
-|---|---|---|---|
-| **Strip text formatting** | exec summary + findings | Deterministic HTML→plain-text (`lib/html-text.js`) | ⏸ **PAUSED** — being redefined (report fields are rich HTML; a blanket strip would flatten tables/headings). See `STRIP_FORMATTING_PAUSED` in `pipeline/qa-review/checks.js`. |
-| **Correct client name** | exec summary + findings | Claude API — replaces wrong org names with the real client name. **Protected names** (the testing provider — Cognisys / Cognisys Group / Cognisys Group Limited, configurable via `QA_PROTECTED_NAMES` / `config/protected-names.js`) are never changed. | Yes |
-| **De-jargon** (no TLS/SMB/etc.) | **exec summary only** | Claude API — rewrites for a non-technical audience | Yes |
-| **Incomplete sentences** | exec summary + findings | Claude API — **detection only** | **No — flagged to Slack** |
-| **Empty custom fields** | report custom fields — **all three rounds** | Deterministic — no AI. Every custom field must be filled in except the labels in `config/optional-report-fields.js` (`QA_OPTIONAL_REPORT_FIELDS`) | **No — flagged to Slack, @-ing that round's actor** |
-
-> The **"Auto-applied?"** column describes each check's *intent*. In the current
-> **report-only** first round, nothing is written to Plextrac — every "Yes" is
-> instead reported to Slack as a **suggested** change for a human to apply.
-
-**Placeholder guard.** Plextrac template variables (`%%CLIENT_SHORTNAME%%`,
-`%%REPORT_START_DATE%%`, `%%Author_01%%`, …) must never be altered — Plextrac
-substitutes them at render time. Two layers protect them: (1) the AI prompts are
-instructed to leave `%%...%%` tokens byte-for-byte unchanged, and (2) a guard
-(`lib/placeholders.js`) verifies every AI revision preserves the exact set of
-placeholders — if an edit would add/remove/change one, it is **rejected** (not
-applied) and flagged to Slack/log.
-
-**Protected-name guard.** The same guard (`lib/protected-names.js`) also rejects
-any revision that would remove or rename a protected organisation name (the
-testing provider — Cognisys, etc.; see `config/protected-names.js`). This
-deterministically prevents the client-name check from rewriting "Cognisys" into
-the client's name.
-
-**Empty custom fields.** A report's custom fields (**Team Name**, **Author 1**,
-**Author 1 Title**, **Author 1 Email**, …) fill the template's `%%...%%`
-placeholders, so one left blank leaves a hole in the rendered report.
-
-**All three rounds run this check** — first round, second round and release — so a
-field emptied (or added) after an earlier round is still caught. The **release round
-is worded differently on purpose**: the first two rounds ask for the fields before
-the report goes out, whereas at release it already has, so that notice leads with
-:rotating_light: *Released with empty custom fields* and asks for the report to be
-re-issued rather than just filled in. Each round reads
-the fields off the report and lists any that are empty in Slack, **@-mentioning
-the person who moved the report into that round** (the webhook's `actorCuid`,
-resolved cuid → Plextrac email → Slack id): the author who submitted it for QA,
-whoever passed it to second round, and whoever released it. That way the list
-always reaches someone who can fix it. If that person can't be resolved the fields
-are still listed, just without a ping.
-
-The shared implementation is `pipeline/qa-review/empty-fields.js`. First round
-folds the list into its existing threaded feedback body; the second-round and
-release announcements post it as a **reply in their own message's thread**, so the
-announcement itself stays clean and nothing is posted at all when every required
-field is filled. The second-round and release checks reuse the report object the
-webhook already fetched — no extra Plextrac call.
-
-A field counts as empty when its value is blank once HTML/entities are stripped —
-Plextrac stores a cleared rich-text field as `<p><br></p>`.
-
-**Client Acronym**, **Client Full Name**, **Report Title** and **Version** are
-exempt (they don't need to be filled in); everything else is checked. Change the
-exempt list in `config/optional-report-fields.js` or via
-`QA_OPTIONAL_REPORT_FIELDS`. Unlike the section lists, matching is on the **exact**
-label (case- and whitespace-insensitive, not substring) so an exempt label can
-never accidentally swallow a required one.
-
-**Why de-jargon is exec-summary-only:** findings are written for a technical
-audience; removing acronyms there would be wrong.
-
-**Why incomplete sentences are flagged, not fixed:** completing a half-written
-sentence means inventing content the author never wrote. These are reported to
-the author via Slack/log instead of auto-edited.
-
-Each check is independently toggleable (`QA_CHECK_*` env vars, default on).
-
-**Reduced-review sections.** Some executive-summary sections are templated/
-boilerplate (e.g. **Methodology**, **Issue Matrix**, **Limitations**). These are
-**not** skipped entirely — the **client-name check still runs** on them, because
-an incorrect client name must be caught everywhere in the report. They only skip
-the **de-jargon** and **incomplete-sentence** checks, which would wrongly rewrite
-fixed structural content. Sections whose label/title matches
-`config/excluded-sections.js` (override via `QA_EXCLUDED_SECTIONS`,
-comma-separated) get this reduced review — matching is case-insensitive and
-substring-based, so "Testing Methodology" also matches "Methodology".
-
-**De-jargon-only exclusion.** Some sections should keep their client-name **and**
-incomplete-sentence checks but skip **only** the de-jargon rewrite — e.g.
-**Limitation** and **Roadmap**, which contain deliberate technical/structured
-wording. Sections matching `config/dejargon-excluded-sections.js` (override via
-`QA_DEJARGON_EXCLUDED_SECTIONS`, comma-separated) skip de-jargon only. Matching is
-case-insensitive and substring-based ("Project Roadmap" matches "Roadmap",
-"Limitation" matches both the singular and "Limitations").
-
-## Released-report export (PDF → Google Drive)
-
-Releasing a report is also what files it. When a report reaches the released status,
-its documents — the full report, the Executive Summary and the Letter of Attestation
-— are rendered here from the report's Plextrac data and the templates in
-`jinja2-export-templates/`, filed in Google Drive and uploaded to the report's
-Artifacts tab (`pipeline/release-exports.js`, see
-[client-documents.md](client-documents.md)). A successful export is silent in Slack;
-a failure is replied in the release announcement's thread.
-
-- **Where it lands.** `GOOGLE_DRIVE_REPORTS_FOLDER_ID` is the destination folder.
-  Inside it, each report is filed under a **month folder**, then a **client folder**,
-  both created on first use. The full report is named
-  `Full-Pentest-Report-Tech-Details <timestamp>.pdf`:
-
-  ```
-  <folder>/001. July 2026/Acme Corp/Full-Pentest-Report-Tech-Details 2026-07-09 11-02-45.pdf
-  <folder>/002. August 2026/Beta Ltd/Full-Pentest-Report-Tech-Details 2026-08-14 15-42-07.pdf
-  <folder>/003. September 2026/...
-  ```
-
-  The timestamp is the export time as `YYYY-MM-DD HH-MM-SS` in
-  `GOOGLE_DRIVE_REPORTS_TZ` (hyphens, not colons, so the name survives a download to
-  Windows or macOS). The client folder is the client's name with filesystem-hostile
-  characters stripped, or `Unknown client` if it has none.
-
-  The month is taken from **the time of the export** (i.e. when the report is
-  released), read in `GOOGLE_DRIVE_REPORTS_TZ` — `Europe/London` by default, so a
-  report released at 00:30 BST on the 1st lands in the new month rather than the one
-  UTC still says it is.
-
-  The `NNN.` prefix exists so Drive lists the months chronologically instead of
-  alphabetically. It counts **months forward from `GOOGLE_DRIVE_REPORTS_EPOCH_MONTH`**
-  (`2026-07` = `001`), so `002` is August 2026, `003` is September 2026, and
-  `294` is December 2050. It passes 999 into four digits rather than wrapping.
-
-  **The number depends only on which month it is — never on what is in Drive.** That
-  is deliberate: folders can be deleted (an 18-month retention sweep, an archive
-  tidy-up, or emptying the destination entirely) and every remaining and future folder
-  keeps the number it always had. A counter derived from the folders present would
-  slide backwards the moment anything was removed, so two different months could end
-  up sharing a number.
-
-  An existing folder for the month is always reused — matched on the **month name**,
-  whatever number it carries — so a second release in the same month never creates a
-  duplicate, and a folder someone renumbered by hand is left alone rather than twinned.
-
-  An existing client folder inside the month is reused the same way (matched on name),
-  so every report a client has released that month sits together.
-
-  Set `GOOGLE_DRIVE_REPORTS_MONTH_FOLDERS=false` to drop the month level
-  (`<folder>/Acme Corp/...`).
-- **Every export is a new file.** Because the filename is a timestamp, releasing the
-  same report again **adds another set of PDFs** alongside the earlier one rather
-  than overwriting it, so each release is kept. Two runs for the same report never
-  overlap, and a second run claims the next free second for its filenames.
-- **Nothing is fatal.** A failed export never affects the release: it is logged, and
-  a `:warning:` reply in the thread says which document needs doing by hand and why.
-  Until `GOOGLE_DRIVE_REPORTS_FOLDER_ID` is set nothing is filed in Drive (the
-  Plextrac uploads still run).
-- **Permissions.** Uploads use the existing service-account key
-  (`GOOGLE_SERVICE_ACCOUNT_KEY`) but request the full `.../auth/drive` scope, since
-  the read-only scope can't write and `drive.file` can't write into a folder the app
-  didn't create. **The service account (or the `GOOGLE_DRIVE_SUBJECT` user it
-  impersonates) needs Editor access to the destination folder.**
-
-> Plextrac's own PDF export (`/export/pdf`, which needs an export permission on the
-> API account's role) is no longer used on release. The full report is rendered here
-> from `cognisys-full-report.j2` instead; the API account only needs to read the
-> report and its findings, and to upload artifacts.
-
-## Claude Pro vs Claude API
-
-This feature uses the **Claude API** (`@anthropic-ai/sdk`) with a billed
-`ANTHROPIC_API_KEY` from console.anthropic.com.
-
-A **Claude Pro/Max subscription will not work** — Pro is for interactive use
-(claude.ai, Claude Code) and cannot be called from a server. An unattended
-webhook handler needs the API.
-
-## Cost
-
-All enabled AI checks for one segment run as a **single** structured-output
-request (`reviewSegment`), and the defaults are tuned for low cost:
-
-- **Model: `claude-haiku-4-5`** (~5× cheaper per token than Opus). Override with
-  `ANTHROPIC_MODEL`.
-- **Extended thinking OFF** by default (`QA_AI_THINKING=true` to enable) — thinking
-  tokens bill as output, and these bounded edit tasks don't need them.
-- **No `effort`** sent by default (`QA_AI_EFFORT`; only valid on Opus/Sonnet).
-- One merged call per segment instead of three, so the segment text and system
-  prompt aren't re-sent per check.
-- **Edits-only responses**: the model returns just the before→after spans to
-  change (not the full rewritten text), and `checks.js` applies them in code.
-  Output tokens are the expensive part (5× input), so for mostly-unchanged
-  sections this is the largest saving — an unchanged segment returns ~empty
-  instead of echoing hundreds of tokens.
-
-If you need higher edit quality, raise `ANTHROPIC_MODEL` (e.g.
-`claude-sonnet-4-6`) and/or set `QA_AI_THINKING=true` — at higher cost.
-
-## Change tracking
-
-First-round QA no longer touches Plextrac's `isTrackChanges` flag: because the
-pipeline is **report-only** (it never writes edits back), there is nothing to
-track, so the change-tracking toggle is not invoked. The
-`pipeline/qa-review/change-tracking.js` helper remains in the tree for a future
-apply-changes round but is not wired into the first-round flow.
-
-The **audit trail** — every suggested change written to `LOG_FILE` and posted to
-Slack — is the sole output of first-round QA and does not depend on Plextrac.
-
-## ⚠️ Assumptions to confirm against the live Plextrac instance
-
-These were coded defensively but could not be validated against the real API:
-
-1. **Findings endpoints** use Plextrac's v1 "flaw" routes
-   (`/client/{c}/report/{r}/flaws`, `.../flaw/{id}`). Confirm with
-   `node scripts/inspect-findings.js`.
-2. **Executive-summary field shape.** `report-fields.js` tolerates a string
-   field (`exec_summary` / `executive_summary`) or an array of section objects
-   (`{title, text|value|custom_field|...}`). Confirm with
-   `node scripts/inspect-report.js`; if a field isn't picked up it is logged as
-   "No executive-summary segment found".
-
-(Write-back is not applicable in first-round QA — it is report-only.)
-
-## Setup
-
-1. `npm install` (adds `@anthropic-ai/sdk`).
-2. Fill in the new `.env` values (see `.env.example` → "AI QA Review"): at minimum
-   `ANTHROPIC_API_KEY`, `LOG_FILE`, `PLEXTRAC_QA_STATUS`.
-2b. **Slack first-round QA** — create a Slack app with a bot token (`xoxb-...`)
-   that has the `chat:write` scope, invite it to **#pt-first-round-qa**, and set
-   `SLACK_BOT_TOKEN` + `SLACK_FIRST_ROUND_QA_CHANNEL` (defaults to the channel id
-   `C0B9D6487HR`). A bot token is required because incoming webhooks can't thread.
-3. **No new webhook needed** — the review runs from the existing
-   `/webhook/plextrac` handler. Just ensure that webhook is configured to fire on
-   the QA status (and that `PLEXTRAC_QA_STATUS` matches it exactly).
-4. Run the diagnostics once to confirm field shapes:
-   `node scripts/inspect-report.js` and `node scripts/inspect-findings.js`.
-5. Recommended first run: set `QA_CHECK_*` to disable AI checks and verify
-   formatting-only behaviour, then enable AI checks on a test report and review
-   the Slack summary before relying on it.
+| Variable | Default | |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | | billed API key (a Claude subscription doesn't work server-side) |
+| `QA_AI_MODEL` | `claude-opus-5-5` | |
+| `QA_COST_CAP_GBP` | `1.5` | hard cap per run |
+| `QA_GBP_PER_USD` | `0.79` | for the £ shown in Slack and SFE |
+| `QA_MODE` | `apply` | `check` = automatic runs edit nothing |
+| `QA_SECOND_ROUND_AI` | on | `false` = second round only checks empty fields |
+| `QA_BACKUP_DRIVE_FOLDER_ID` | `PLEXTRAC_BACKUP_DRIVE_FOLDER_ID` | where the pre-edit backups go |
+| `QA_STANDARD_SECTIONS` | Methodology, Disclaimer, Confidentiality Notice, Limitation(s) | narratives where only remnants, names and typos are fixed |
+| `RELEASE_QA` | on | `false` = no release check |
+| `RELEASE_QA_AI` | on | `false` = deterministic release checks only |
+| `RELEASE_OVERRIDE_EMAILS` | Ben, Punit, Alice | who can Publish anyway / approve a clean-result letter |
+| `SLACK_ADHOC_QA_CHANNEL` | first-round QA channel | where SFE-started runs post |
+| `SLACK_RELEASE_QA_CHANNEL` | | where a held re-export with no release thread posts |
+| `SFE_QA_EDITS_URL` | `SECURE_PORTAL_URL/dashboard/qa-edits` | the Open in SFE button |
 
 ## Files
 
-- `routes/plextrac-webhook.js` — existing webhook; triggers `runQaReview` on the first-round QA status, `postSecondRoundQa` on the second-round status, and `postReleaseAnnouncement` on the released status
-- `lib/slack.js` — Slack Web API helper (parent message + threaded reply for first-round QA)
-- `pipeline/qa-review/index.js` — first-round orchestrator
-- `pipeline/qa-second-round.js` — second-round QA announcement to #pt-second-round-qa (pings reviewers, credits the first-QA actor, threads the empty-custom-field notice); `buildSecondRoundMessage` is pure
-- `pipeline/qa-released.js` — report-released announcement (pings release reviewers, credits the releasing actor, threads the empty-custom-field notice); `buildReleaseMessage` is pure
-- `pipeline/qa-review/empty-fields.js` — the empty-custom-field check shared by all three rounds (actor → Slack mention, per-round message lines, threaded notice)
-- `pipeline/report-export.js` — released report → PDF → Google Drive, linked in the release thread
-- `lib/google-drive.js` — Drive download (auth forms) and upload (`uploadFile`, month/client subfolders via `ensureSequencedFolder`, replace-in-place)
-- `lib/plextrac-api.js` — added `exportReport` / `rawBinary` for file responses
-- `scripts/inspect-export.js` — diagnostic: which export endpoint returns a real PDF
-- `tests/report-export.test.js` — unit tests for the filename, PDF sniffing and the export flow
-- `pipeline/qa-review/checks.js` — per-segment check runner
-- `pipeline/qa-review/report-fields.js` — shape-tolerant field locate/read/write (tags reduced-review sections)
-- `config/optional-report-fields.js` — report custom fields allowed to be empty (Client Acronym, Client Full Name, Report Title, Version)
-- `config/excluded-sections.js` — exec-summary sections that get client-name-only review (Methodology, Issue Matrix, Limitations, …)
-- `config/dejargon-excluded-sections.js` — exec-summary sections that skip de-jargon only, keeping client-name + sentence checks (Limitation, Roadmap)
-- `pipeline/qa-review/change-tracking.js` — best-effort Plextrac tracking toggle
-- `lib/ai-review.js` — Claude API calls (structured outputs)
-- `lib/html-text.js` — deterministic formatting strip
-- `lib/logger.js` — extended with file sink + QA Slack channel
-- `lib/plextrac-api.js` — added `getClient`, findings calls, `raw` passthrough
-- `scripts/inspect-findings.js` — diagnostic
-- `tests/qa-review.test.js` — unit tests for the deterministic pieces
-```
+- `pipeline/qa-review/index.js`: first round (`runQaReview`), and `runQaIntoThread` for the second round, `/qa` and SFE
+- `pipeline/qa-review/run.js`: one run (read → checks → review → guards → verify → backup → write → record)
+- `pipeline/qa-review/review.js`: the Claude review and the independent verification
+- `pipeline/qa-review/guards.js`: what an edit may and may not change
+- `pipeline/qa-review/targets.js`: the editable fields, and how they're read and written back
+- `pipeline/qa-review/apply.js`: writing to Plextrac, field by field, only if unchanged
+- `pipeline/qa-review/backup.js`: the .ptrac and JSON backup before editing
+- `pipeline/qa-review/revert.js`: reverting an edit or a run, with conflicts
+- `pipeline/qa-review/slack-report.js`: the thread messages and Revert buttons
+- `pipeline/qa-review/dry-run.js`, `scripts/qa-dry-run.js`: read-only runs
+- `pipeline/qa-review/empty-fields.js`: the empty-custom-field check
+- `pipeline/release-qa/checks.js`, `index.js`, `release.js`: the release check, holds and their actions
+- `lib/ai-client.js`: metered Claude calls (cost cap, real cost)
+- `lib/issue-counts.js`: counting findings and reading counts written in prose
+- `lib/plextrac-variables.js`: `%%VARIABLES%%` and their values
+- `lib/qa-run-store.js`: MongoDB records of runs, edits, fields, flags and holds
+- `lib/slack-actor.js`: Slack user → Plextrac user, and the override list
+- `routes/slack-interactions.js`: Slack buttons
+- `routes/slack-command.js`: `/qa`
+- `routes/qa-edits.js`: the SFE portal's API (`X-API-Key` = `BREAK_SERVICES_API_KEY`)
+- `scripts/qa-revert.js`: command-line reverts
+- `tests/qa-run.test.js`, `tests/qa-review.test.js`

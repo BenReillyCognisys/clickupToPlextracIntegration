@@ -61,9 +61,9 @@ CLIENT_DOCS_LETTER_OF_ATTESTATION_ENABLED=true
 | Placeholder | Filled from |
 |---|---|
 | (CLIENT NAME) | the Plextrac client's name, in all four places |
-| (MONTH YEAR) | the month of the report's start date (UK time), e.g. `September 2026`; the month the letter is issued (the release date) when the report has no start date or it can't be read |
+| (MONTH YEAR) | when the testing took place, by month, from the report's start and end dates (UK time): `during November 2026`, `between November and December 2026`, `between December 2025 and January 2026`. Without a readable start date, the month the letter is issued (the release date) |
 | (LINKS and APP NAMES) | the **Scope** narrative's hosts, printed as Plextrac shows them: its own table (column widths, header fill, colours) or its own bullet list |
-| (TOTAL ISSUE COUNT) | the number of findings, e.g. `4 issues` |
+| (TOTAL ISSUE COUNT) | the number of findings, e.g. `4 issues`: **every** finding, whatever its status (Draft and Closed included), so the letter states the same numbers as the full report and the Executive Summary |
 | (INSERT ISSUE COUNT HERE) | per severity, e.g. `1 Critical, 1 High, 1 Medium and 1 Informational`; a severity with no findings is left out |
 
 How the Scope narrative is read is set at the top of the template:
@@ -81,6 +81,18 @@ Anything the template can't fill prints its original placeholder **in red**, so 
 letter never goes out with a silent gap. This includes a report whose scope table was
 left blank, and a report with no findings. The template deliberately doesn't claim
 "no issues" for an empty list.
+
+None of that red reaches a client: the **release check** (see [qa-review.md](qa-review.md#the-release-check-pipelinerelease-qa))
+reads every document before it is uploaded and holds any with a placeholder, an
+unfilled `%%VARIABLE%%`, or counts that disagree with the findings. A standard letter
+for a report with no findings is always held, with an **Approve clean-result letter**
+button (Ben, Punit, Alice) that prints "During the assessment, Cognisys Group did not
+identify any security issues." (`CLEAN_RESULT_SENTENCE`).
+
+**Plextrac variables.** `%%CLIENT_FULLNAME%%`, `%%CLIENT_SHORTNAME%%`, `%%TEAM_NAME%%`,
+`%%Author_01%%` and the like in narratives and findings are filled at render time from
+the report's custom fields and client (`lib/plextrac-variables.js`). One with no value
+is left as written, so the release check holds the document.
 
 ### Retest letters
 
@@ -112,6 +124,13 @@ A retested report gets the retest version of the letter:
   ends the Introduction, straight after "…a summary of the results." (`CREST_LINE`).
 - **Sign-off:** Ben Reilly, Pentest Delivery Lead, Cognisys Group (`SIGNATORY_NAME`,
   `SIGNATORY_TITLE`), then the CREST logo.
+
+**Dates by month.** Reports now say only which month a test took place in ("followed by
+a retest in November 2026"). Claude returns such dates as `YYYY-MM`, and the letter
+words the periods by month: "The initial assessment was performed in October 2026,
+followed by a retest in November 2026". When the retest is given by month and the
+Executive Summary gives no initial dates, the initial assessment is taken from
+Plextrac's start and end dates, also worded by month, never exact days next to a month.
 
 A report that wasn't retested gets the standard letter, unchanged. If Claude can't tell
 (the call fails, the summary is unclear, no retest date can be read from it, or there is

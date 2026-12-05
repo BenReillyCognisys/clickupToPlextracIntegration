@@ -1,5 +1,8 @@
 const assert = require('assert');
 
+// These tests cover filing; the release check (pipeline/release-qa) has its own tests.
+process.env.RELEASE_QA = 'false';
+
 // Read at require time / call time by the modules under test.
 process.env.GOOGLE_DRIVE_REPORTS_FOLDER_ID = 'FOLDER_REPORTS';
 
@@ -99,7 +102,7 @@ const facts = () => ({ report: fx.report, clientRecord: fx.clientRecord, finding
   });
 
   await test('only allow-listed report and client keys pass through', () => {
-    eq(Object.keys(ctx().REPORT_INFO).sort(), ['custom_field', 'end_date', 'exec_summary', 'export_datetime_us', 'issue_date', 'name', 'start_date', 'start_date_us', 'tags']);
+    eq(Object.keys(ctx().REPORT_INFO).sort(), ['custom_field', 'end_date', 'exec_summary', 'export_datetime_us', 'issue_date', 'name', 'start_date', 'start_date_us', 'tags', 'testing_months']);
     eq(Object.keys(ctx().CLIENT_INFO).sort(), ['name', 'tags']);
   });
 

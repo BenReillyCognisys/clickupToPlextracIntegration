@@ -113,10 +113,35 @@ def load_weasyprint():
     return HTML, URLFetcher
 
 
-def render_pdf(html, template_dir, options=None):
+def render_pdf(html, template_dir, options=None, extract_text=False):
+    """The PDF bytes, and with extract_text the text and image count of every page as
+    laid out (what the release check reads), else None."""
     HTML, URLFetcher = load_weasyprint()
     fetcher = URLFetcher(allowed_protocols=ALLOWED_URL_PROTOCOLS, timeout=5)
-    return HTML(string=html, base_url=template_dir, url_fetcher=fetcher).write_pdf(**pdf_options(options))
+    document = HTML(string=html, base_url=template_dir, url_fetcher=fetcher).render()
+    pages = [page_contents(page) for page in document.pages] if extract_text else None
+    return document.write_pdf(**pdf_options(options)), pages
+
+
+def page_contents(page):
+    """{"text": the page's text, one line per laid-out line, "images": how many images}."""
+    from weasyprint.formatting_structure import boxes
+
+    lines = []
+
+    def walk(box):
+        if isinstance(box, boxes.LineBox):
+            line = "".join(t.text for t in box.descendants() if isinstance(t, boxes.TextBox)).strip()
+            if line:
+                lines.append(line)
+            return
+        for child in getattr(box, "children", []) or []:
+            walk(child)
+
+    root = page._page_box
+    walk(root)
+    images = sum(1 for d in root.descendants() if isinstance(d, boxes.ReplacedBox))
+    return {"text": "\n".join(lines), "images": images}
 
 
 def run_job(env, template_dir, job):
@@ -127,16 +152,20 @@ def run_job(env, template_dir, job):
     try:
         template = env.get_template(job["template"])
         html = template.render(**(job.get("context") or {}))
+        pages = None
         if job.get("output", "pdf") == "html":
             content = html.encode("utf-8")
         else:
-            content = render_pdf(html, template_dir, job.get("pdf_options"))
-        return {
+            content, pages = render_pdf(html, template_dir, job.get("pdf_options"), bool(job.get("extract_text")))
+        result = {
             "id": job_id,
             "ok": True,
             "content_base64": base64.b64encode(content).decode("ascii"),
             "warnings": collector.messages,
         }
+        if pages is not None:
+            result["pages"] = pages
+        return result
     except SetupError as exc:
         # Already says what is wrong and how to fix it; a traceback adds nothing.
         return {"id": job_id, "ok": False, "error": str(exc)}

@@ -165,7 +165,8 @@ function isBlankValue(value) {
 // key names the label/value can arrive under; a field with no recognisable label
 // falls back to its path so it is still reported rather than silently dropped.
 function getReportCustomFields(report) {
-  const candidates = ['custom_fields', 'customFields', 'report_custom_fields'];
+  // `custom_field` (singular) is what this Plextrac instance returns on a report.
+  const candidates = ['custom_field', 'custom_fields', 'customFields', 'report_custom_fields'];
   const out = [];
   for (const field of candidates) {
     const list = report?.[field];

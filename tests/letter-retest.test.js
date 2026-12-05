@@ -253,10 +253,10 @@ const ANSWER = {
     assert.ok(html.includes('<span class="tpl-missing">(INITIAL ASSESSMENT DATES)</span>'));
   }, { skip: noJinja });
 
-  await test('not a retest: the standard letter, unchanged', async () => {
+  await test('not a retest: the standard letter counts every finding, Closed included (as the full report does)', async () => {
     const { lines, html } = await letterText([['Medium', 'Closed'], ['Low', 'Open']], null);
     eq(lines[0], 'Letter of Attestation');
-    eq(results(lines), 'During the assessment, Cognisys Group identified a total of 1 issue, which consists of 1 Low.');
+    eq(results(lines), 'During the assessment, Cognisys Group identified a total of 2 issues, which consists of 1 Medium and 1 Low.');
     assert.ok(lines.includes('Best regards,') && !lines.includes('Ben Reilly'));
     assert.ok(!html.includes('CREST-accredited') && !html.includes('class="loa-crest"'));
   }, { skip: noJinja });

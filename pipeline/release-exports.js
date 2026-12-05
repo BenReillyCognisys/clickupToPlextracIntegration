@@ -25,8 +25,14 @@
 //     two releases for one client can't create two client folders.
 //
 // Speed: each document renders in its own renderer process as soon as its data is in
-// (the summary documents don't wait for the full report's screenshots), and is
-// uploaded to Drive and Plextrac, side by side, the moment it's made.
+// (the summary documents don't wait for the full report's screenshots).
+//
+// The release check (pipeline/release-qa): once all the documents are made they are
+// read together, as the client will read them, before any reaches Plextrac. A document
+// that passes is filed as below; one that doesn't is HELD - filed in Drive under
+// "Held - not sent to the client", kept off Plextrac, and posted in the release thread
+// with the reasons and buttons to fix, re-check or publish it. RELEASE_QA=false files
+// every document the moment it's made, unchecked, as before.
 //
 // Best-effort, like the export before it: failures are logged and reported in the
 // release announcement's Slack thread, and never thrown — the release has happened
@@ -45,6 +51,7 @@
 
 const reportExport = require('./report-export');
 const clientDocuments = require('./client-documents');
+const releaseQa = require('./release-qa/release');
 const { withTaskLock } = require('../lib/task-lock');
 const log = require('../lib/logger');
 
@@ -63,7 +70,8 @@ const plextracReportUrl = (clientId, reportId) => `${PLEXTRAC_BASE}/client/${cli
  *                                   manual re-exports (pipeline/report-reexport.js)
  * @param {string} [args.reason='release']  what made the files, for the Plextrac artifact description
  * @param {boolean} [args.drive=true]  false = file on Plextrac only, not in Drive
- * @returns {Promise<{summary: object, problems: string[]}>}
+ * @returns {Promise<{summary: object, problems: string[], held: string[]}>}  held: the
+ *   documents the release check kept off Plextrac (posted in the thread with buttons)
  */
 async function runReleaseExports({
   clientId, reportId, clientName, reportName, channel, threadTs,
@@ -73,6 +81,7 @@ async function runReleaseExports({
     const startedAt = new Date();
     const problems = [];
     const filed = { drive: 0, plextrac: 0 };
+    let held = [];
     // Which Plextrac report this is, on the lines that name where things went.
     const project = {
       client: clientName, report: reportName, client_id: clientId, report_id: reportId,
@@ -116,9 +125,12 @@ async function runReleaseExports({
         return [];
       });
 
-      // 3. File each document the moment it's made, all into the one folder.
+      // 3. File the documents, all into the one folder: checked together once all are
+      // made (the release check), or each the moment it's made when the check is off.
       const folder = reportExport.releaseFolderPath({ clientName, exportedAt: startedAt });
-      await Promise.all(documents.map(async (pending) => {
+      const checking = releaseQa.enabled();
+      const made = [];
+      await Promise.all(documents.map(async (pending, index) => {
         const document = await pending;
         const name = document.doc.name;
         if (!document.ok) {
@@ -135,6 +147,7 @@ async function runReleaseExports({
           log.warn(`Release export: ${name} needs checking`, { report_id: reportId, reason: notice });
           problems.push(`${name}: ${notice}`);
         }
+        if (checking) { made[index] = document; return; }
 
         const published = await clientDocuments.publishClientDocument({
           document, folderId, clientId: job.clientId, reportId: job.reportId, reason,
@@ -156,6 +169,24 @@ async function runReleaseExports({
           problems.push(`${name}: ${e}`);
         }
       }));
+
+      const ready = made.filter(Boolean); // config order
+      if (checking && ready.length) {
+        const out = await releaseQa.fileCheckedRelease({
+          job: { ...job, version }, documents: ready, folderId, reason, channel, threadTs,
+        });
+        for (const e of out.entries) {
+          if (e.drive_file && e.status !== 'held') filed.drive++;
+          if (e.artifact_id && e.status === 'published') filed.plextrac++;
+        }
+        held = out.held;
+        problems.push(...out.problems);
+        if (out.held.length || channel) {
+          await releaseQa.postReleaseMessage({
+            channel, threadTs, message: releaseQa.buildReleaseMessage({ hold: out.hold, entries: out.entries, check: out.check }),
+          });
+        }
+      }
     } catch (err) {
       // Anything unexpected — still reported, never thrown into the webhook.
       log.error('Release export: FAILED unexpectedly', { report_id: reportId, reason: err.message });
@@ -165,7 +196,7 @@ async function runReleaseExports({
     const summary = {
       report_id: reportId, client: clientName, report: reportName,
       took: `${((Date.now() - startedAt.getTime()) / 1000).toFixed(1)}s`,
-      drive_files: filed.drive, plextrac_artifacts: filed.plextrac,
+      drive_files: filed.drive, plextrac_artifacts: filed.plextrac, held: held.length,
     };
     if (problems.length) {
       log.warn('Release export FINISHED WITH PROBLEMS', { ...summary, problems: problems.length });
@@ -178,7 +209,7 @@ async function runReleaseExports({
         ':warning: Some release documents need doing by hand:\n'
         + problems.map((p) => `• ${p}`).join('\n'));
     }
-    return { summary, problems };
+    return { summary, problems, held };
   });
 }
 

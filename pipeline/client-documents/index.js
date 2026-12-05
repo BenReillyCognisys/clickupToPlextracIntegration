@@ -129,10 +129,10 @@ const sourceOf = (doc) => (doc.retest ? 'retest' : detailOf(doc));
  * Executive Summary says the report was retested. `notices` carries the reason when it
  * couldn't be told, for the release's Slack thread; the letter is then the standard one.
  */
-async function retestContext({ reportId, loaded, exportedAt }) {
+async function retestContext({ reportId, loaded, exportedAt, approvedCleanResult = false }) {
   const read = await retest.readRetest({ report: loaded.report, clientName: loaded.clientRecord?.name, reportId });
   return {
-    context: data.templateContext({ ...loaded, exportedAt, retest: read.retest }),
+    context: data.templateContext({ ...loaded, exportedAt, retest: read.retest, approvedCleanResult }),
     notices: read.notice ? [read.notice] : [],
   };
 }
@@ -192,7 +192,7 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output, ve
   let r;
   try {
     const rendered = await renderer.renderTemplates([{
-      id: doc.key, template: doc.template, context: source.context, output,
+      id: doc.key, template: doc.template, context: source.context, output, extract_text: output === 'pdf',
       ...(doc.pdfOptions ? { pdf_options: doc.pdfOptions } : {}),
     }]);
     r = rendered.get(doc.key) || { ok: false, error: 'renderer returned no result' };
@@ -209,7 +209,9 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output, ve
   }
   if (!r.ok) return { doc, ok: false, error: `Rendering failed: ${r.error}` };
   const made = {
-    doc, ok: true, buffer: r.buffer, warnings: r.warnings,
+    doc, ok: true, buffer: r.buffer, warnings: r.warnings, pages: r.pages || null,
+    // What the release check needs to know about how it was made.
+    retest: Boolean(source.context?.REPORT_INFO?.retest),
     filename: documentFilename(doc.filename || doc.name, { date: exportedAt, tz: TZ, format: output, version }),
   };
   if (source.screenshots) {
@@ -233,6 +235,8 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output, ve
  * @param {Array}  [args.documents]         defaults to config/client-documents.js
  * @param {'pdf'|'html'} [args.output='pdf']
  * @param {boolean} [args.respectSwitches=true]  false = make switched-off documents too (previews)
+ * @param {boolean} [args.approvedCleanResult=false]  a person approved the letter's
+ *                                       clean-result wording (pipeline/release-qa)
  * @param {string|null} [args.version]    the report's version, added to every filename
  *                                       ("... <timestamp> version 1.2.pdf") - manual re-exports
  * @returns {Promise<Array<Promise<{doc, ok: boolean, buffer?: Buffer, filename?: string,
@@ -247,12 +251,13 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output, ve
  */
 async function startClientDocuments({
   clientId, reportId, exportedAt, documents, output = 'pdf', respectSwitches = true, version = null,
+  approvedCleanResult = false,
 }) {
   const docs = activeDocuments(documents, { reportId, respectSwitches });
   if (!docs.length) return [];
 
   const loaded = await loadReportData({ clientId, reportId });
-  const sources = { summary: Promise.resolve({ context: data.templateContext({ ...loaded, exportedAt }) }) };
+  const sources = { summary: Promise.resolve({ context: data.templateContext({ ...loaded, exportedAt, approvedCleanResult }) }) };
   // The full findings only when a document needs them — they are one Plextrac call per
   // finding plus every screenshot.
   if (docs.some((doc) => detailOf(doc) === 'full')) {
@@ -260,7 +265,7 @@ async function startClientDocuments({
   }
   // Whether it was a retest only when the letter is being made: it's a Claude call.
   if (docs.some((doc) => doc.retest)) {
-    sources.retest = retestContext({ reportId, loaded, exportedAt });
+    sources.retest = retestContext({ reportId, loaded, exportedAt, approvedCleanResult });
   }
 
   return docs.map((doc) => makeDocument({ doc, data: sources[sourceOf(doc)], reportId, exportedAt, output, version }));
@@ -326,4 +331,5 @@ module.exports = {
   generateClientDocuments,
   summariseWarnings,
   publishClientDocument,
+  uploadArtifactVerified,
 };

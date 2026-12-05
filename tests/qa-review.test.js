@@ -6,7 +6,11 @@ const {
 } = require('../pipeline/qa-review/report-fields');
 const { extractPlaceholders, placeholdersPreserved } = require('../lib/placeholders');
 const { namesPreserved, countOccurrences } = require('../lib/protected-names');
-const { buildThreadBody, buildFirstRoundMessage } = require('../pipeline/qa-review');
+const { buildFirstRoundMessage } = require('../pipeline/qa-review');
+const { buildRunMessages } = require('../pipeline/qa-review/slack-report');
+// The second-round tests below cover the announcement and the empty-field notice; the
+// AI run in that thread is covered by tests/qa-run.test.js.
+process.env.QA_SECOND_ROUND_AI = 'false';
 const { postSecondRoundQa, buildSecondRoundMessage } = require('../pipeline/qa-second-round');
 const { postReleaseAnnouncement, buildReleaseMessage } = require('../pipeline/qa-released');
 const { emptyFieldsLines } = require('../pipeline/qa-review/empty-fields');
@@ -358,37 +362,39 @@ test('preserved when an unrelated client name is corrected', () => {
   eq(namesPreserved('MMA Guru asked Cognisys to test.', 'Mental Outlaw Inc asked Cognisys to test.', COG), true);
 });
 
-// ── first-round QA thread body ────────────────────────────────────────────────
-console.log('\nbuildThreadBody:');
+// ── AI QA thread messages ─────────────────────────────────────────────────────
+console.log('\nbuildRunMessages:');
 
-test('lists applied changes and flags', () => {
-  const body = buildThreadBody(
-    [{ label: 'exec_summary: Overview', type: 'dejargon', before: 'TLS', after: 'encryption' }],
-    [{ label: 'exec_summary: Roadmap', issue: 'placeholder text', sentence: 'Lorem Ipsum' }],
-    'https://x/report/1');
-  eq(body.includes('1 change(s) suggested, 1 item(s) flagged, 0 empty custom field(s).'), true);
-  eq(body.includes('_dejargon_: "TLS" → "encryption"'), true);
-  eq(body.includes('Lorem Ipsum'), true);
+const RUN = { run_id: 'qarun_1', round: 'first', mode: 'apply', status: 'done', report_url: 'https://x/report/1', cost: { gbp: 0.42 }, backup: { url: 'https://drive/backup' } };
+const EDIT = { edit_id: 'qaedit_1', status: 'applied', category: 'client_name', target: { kind: 'narrative', label: 'Executive Summary' }, before: 'Acme Ltd', after: 'Acme Corp', reason: 'wrong client name' };
+
+test('summary, a Revert button per edit made, and Revert all', () => {
+  const msgs = buildRunMessages({ run: RUN, edits: [EDIT], flags: [], suggestions: [], notes: [], emptyFields: [] });
+  const all = JSON.stringify(msgs);
+  eq(msgs[0].blocks[0].text.text.includes('1 edit(s) made'), true);
+  eq(all.includes('£0.42'), true);
+  eq(all.includes('https://drive/backup'), true);
+  eq(all.includes('"action_id":"qa_revert_run"'), true);
+  eq(msgs[1].blocks.some((b) => b.accessory?.action_id === 'qa_revert_edit' && b.accessory.value === 'qaedit_1'), true);
 });
 
-test('says nothing found when empty', () => {
-  eq(buildThreadBody([], [], 'https://x').includes('No changes or issues found.'), true);
+test('check mode: the edits it would make, no Revert buttons', () => {
+  const msgs = buildRunMessages({ run: { ...RUN, mode: 'check' }, edits: [{ ...EDIT, status: 'proposed' }], flags: [], suggestions: [], notes: [], emptyFields: [] });
+  const all = JSON.stringify(msgs);
+  eq(all.includes('check only, nothing changed in Plextrac'), true);
+  eq(all.includes('qa_revert'), false);
 });
 
-test('lists empty custom fields and @-mentions the submitter', () => {
-  const body = buildThreadBody([], [], 'https://x', {
-    emptyFields: ['Author 1 Title', 'Author 1 Email'],
-    submitter: '<@U123>',
-  });
-  eq(body.includes('2 empty custom field(s)'), true);
-  eq(body.includes('*Empty custom fields* — <@U123> please fill these in:'), true);
-  eq(body.includes('• Author 1 Title'), true);
-  eq(body.includes('No changes or issues found.'), false);
-});
-
-test('empty custom fields still listed when the submitter cannot be resolved', () => {
-  const body = buildThreadBody([], [], 'https://x', { emptyFields: ['Team Name'] });
-  eq(body.includes('*Empty custom fields* — please fill these in:'), true);
+test('flags and empty custom fields, @-ing the submitter', () => {
+  const msgs = buildRunMessages({
+    run: RUN, edits: [], notes: [], suggestions: [],
+    flags: [{ target_label: 'Scope', category: 'incomplete_sentence', issue: 'cut off', quote: 'The test was performed against the' }],
+    emptyFields: ['Author 1 Title'],
+  }, { submitter: '<@U123>' });
+  const all = JSON.stringify(msgs);
+  eq(all.includes('<@U123> please fill these in'), true);
+  eq(all.includes('Author 1 Title'), true);
+  eq(all.includes('cut off'), true);
 });
 
 console.log('\nbuildFirstRoundMessage:');

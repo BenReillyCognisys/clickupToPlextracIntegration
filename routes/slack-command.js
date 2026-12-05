@@ -31,6 +31,7 @@ const {
   buildUserLogs, renderUserLogs, DEFAULT_LOG_LIMIT,
 } = require('../lib/qa-kpi');
 const log = require('../lib/logger');
+const { resolveSlackActor, parseReportLink } = require('../lib/slack-actor');
 
 // Shown when /report-kpis is given an argument it doesn't understand.
 const KPI_USAGE =
@@ -105,6 +106,40 @@ function renderQueue(entries) {
 // Fallback PM allowlist, baked in so /reportqueueall still works if SLACK_PM_USER_IDS
 // is left blank in the environment. Setting SLACK_PM_USER_IDS overrides this list.
 const DEFAULT_PM_USER_IDS = ['U06V88B1MEK', 'U0811891NTU', 'U09CF6MLUF3', 'U07R28NJ0KS', 'U0BL43VQ3QU']; // + Ariela Cogorodrigues
+
+const QA_USAGE = [
+  '*/qa* — run the AI QA on a report, with the results posted in this channel.',
+  '• `/qa <Plextrac report link>` — review it and make the edits (backed up first, each revertable)',
+  '• `/qa <Plextrac report link> check` — review it and only report what it would change',
+  'You need a Plextrac account with the same email as your Slack account.',
+].join('\n');
+
+// The work behind /qa, after Slack has been answered. The run's results go in a thread
+// under a message in the channel /qa was used in; refusals only to the person.
+async function runAdhocQa({ clientId, reportId, mode, userId, channelId, responseUrl }) {
+  const tell = (text) => slack.postToResponseUrl(responseUrl, { response_type: 'ephemeral', replace_original: false, text })
+    .catch((err) => log.warn('Could not answer /qa', { reason: err.message }));
+  const actor = await resolveSlackActor(userId);
+  if (!actor?.plextrac) {
+    log.info('Rejected /qa — Slack user is not a Plextrac user', { slack_user: userId });
+    return tell(':lock: `/qa` is for people with a Plextrac account (your Slack email must match your Plextrac email).');
+  }
+  const base = `https://${process.env.PLEXTRAC_INSTANCE || 'cognisys.plextrac.com'}`;
+  let threadTs;
+  try {
+    threadTs = await slack.postMessage(channelId,
+      `:mag: AI QA${mode === 'check' ? ' (check only)' : ''} requested by <@${userId}> on <${base}/client/${clientId}/report/${reportId}|report ${reportId}> — results in the thread.`);
+  } catch (err) {
+    return tell(`:x: I can't post in this channel (${err.message}). Invite the bot, or use /qa in a channel it's in.`);
+  }
+  log.info('/qa started', { report_id: reportId, mode, by: actor.email });
+  // Required here: qa-review loads modules that load this one.
+  const { runQaIntoThread } = require('../pipeline/qa-review');
+  return runQaIntoThread({
+    clientId, reportId, channel: channelId, threadTs, round: 'adhoc', mode,
+    requestedBy: { name: actor.name, email: actor.email, slack_id: actor.slack_id },
+  });
+}
 
 function pmUserIds() {
   const fromEnv = (process.env.SLACK_PM_USER_IDS || '')
@@ -259,6 +294,21 @@ async function handler(req, res) {
   const params = querystring.parse(rawBody);
   const command = String(params.command || '').trim();
   const userId = String(params.user_id || '');
+
+  // /qa <plextrac report link> [check] — AI QA on demand, in this channel.
+  if (command === '/qa') {
+    const arg = String(params.text || '').trim();
+    const link = parseReportLink(arg);
+    if (!link) return res.json({ response_type: 'ephemeral', text: QA_USAGE });
+    const mode = /(^|\s)check\s*$/i.test(arg) ? 'check' : 'apply';
+    res.json({
+      response_type: 'ephemeral',
+      text: `:mag: Starting AI QA${mode === 'check' ? ' (check only — nothing will be changed)' : ''}… the results will be posted in this channel.`,
+    });
+    runAdhocQa({ ...link, mode, userId, channelId: String(params.channel_id || ''), responseUrl: String(params.response_url || '') })
+      .catch((err) => log.error('/qa failed', { reason: err.message }));
+    return undefined;
+  }
 
   // /report-kpis [help | Nd | qN [year]] — resolving consultants via the Plextrac
   // users API can exceed Slack's 3-second window, so ack immediately and deliver

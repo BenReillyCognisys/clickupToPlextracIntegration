@@ -38,9 +38,16 @@ function client() {
 
 // ── Dates ─────────────────────────────────────────────────────────────────────
 
-// "2026-10-05" → { y, m, d }, or null unless it is a real calendar date.
+// "2026-10-05" → { y, m, d }; "2026-10" → { y, m, d: null } (a month - Cognisys reports
+// now say only which month a test took place); null unless it is a real date.
 function parseIsoDate(value) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? '').trim());
+  const v = String(value ?? '').trim();
+  const month = /^(\d{4})-(\d{2})$/.exec(v);
+  if (month) {
+    const [y, mo] = month.slice(1).map(Number);
+    return mo >= 1 && mo <= 12 ? { y, m: mo, d: null } : null;
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
   if (!m) return null;
   const [y, mo, d] = m.slice(1).map(Number);
   const date = new Date(Date.UTC(y, mo - 1, d));
@@ -48,8 +55,12 @@ function parseIsoDate(value) {
   return { y, m: mo, d };
 }
 
-const isoOf = ({ y, m, d }) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-const longDate = ({ y, m, d }) => `${d} ${MONTHS[m - 1]} ${y}`;
+const isoOf = ({ y, m, d }) => `${y}-${String(m).padStart(2, '0')}${d == null ? '' : `-${String(d).padStart(2, '0')}`}`;
+const longDate = ({ y, m, d }) => (d == null ? `${MONTHS[m - 1]} ${y}` : `${d} ${MONTHS[m - 1]} ${y}`);
+const monthOnly = ({ y, m }) => ({ y, m, d: null });
+// a before b? Compared by month, then by day when both have one.
+const isBefore = (a, b) => isoOf(monthOnly(a)) < isoOf(monthOnly(b))
+  || (isoOf(monthOnly(a)) === isoOf(monthOnly(b)) && a.d != null && b.d != null && a.d < b.d);
 
 // A Plextrac timestamp's date in UK time ("2026-08-17T11:34:10Z" → 2026-08-17), or null.
 function ukDate(value) {
@@ -66,8 +77,17 @@ function ukDate(value) {
  *   same year          "between 28 August and 3 September 2026"
  *   across a year end  "between 29 December 2025 and 9 January 2026"
  * `end` may be null (one day). Dates are { y, m, d }.
+ *
+ * Either end given only as a month (d null) words the period by month:
+ *   "in November 2026", "between October and November 2026",
+ *   "between December 2025 and January 2026"
  */
 function formatPeriod(start, end) {
+  if (start.d == null || (end && end.d == null)) {
+    if (!end || (end.y === start.y && end.m === start.m)) return `in ${MONTHS[start.m - 1]} ${start.y}`;
+    if (start.y !== end.y) return `between ${MONTHS[start.m - 1]} ${start.y} and ${MONTHS[end.m - 1]} ${end.y}`;
+    return `between ${MONTHS[start.m - 1]} and ${MONTHS[end.m - 1]} ${end.y}`;
+  }
   if (!end || isoOf(end) === isoOf(start)) return `on ${longDate(start)}`;
   if (start.y !== end.y) return `between ${longDate(start)} and ${longDate(end)}`;
   if (start.m !== end.m) return `between ${start.d} ${MONTHS[start.m - 1]} and ${longDate(end)}`;
@@ -114,8 +134,8 @@ const SYSTEM = `You read the Executive Summary of a penetration test report and 
 
 Fields:
 - retested: "yes" if the summary says a retest (re-test, follow-up test, remediation verification) was carried out after the initial assessment; "no" if it describes only the initial assessment; "unclear" if you cannot tell.
-- initial_start, initial_end: the first and last day of the initial assessment, as YYYY-MM-DD. For a one-day assessment, give the same date twice.
-- retest_start, retest_end: the first and last day of the retest, as YYYY-MM-DD. For a one-day retest, give the same date twice. If there were several retests, give the most recent.
+- initial_start, initial_end: the first and last day of the initial assessment, as YYYY-MM-DD. For a one-day assessment, give the same date twice. If the summary gives only the month ("in October 2026"), give it as YYYY-MM for both.
+- retest_start, retest_end: the first and last day of the retest, as YYYY-MM-DD. For a one-day retest, give the same date twice. If the summary gives only the month ("a retest was performed in November 2026"), give it as YYYY-MM for both. If there were several retests, give the most recent.
 - test_type: the kind of test, as it would read in "a ___ security assessment", in lower case, e.g. "grey-box", "black-box", "white-box", "authenticated".
 - target: what was tested, as it would read after "a security assessment of", starting with "the", e.g. "the Acme web application and API".
 
@@ -176,14 +196,22 @@ function interpret(answer, { start = null, end = null } = {}) {
   const retestStart = parseIsoDate(answer.retest_start);
   if (!retestStart) return { retest: null, unsure: 'the Executive Summary says it was retested, but no retest date could be read from it' };
   let retestEnd = parseIsoDate(answer.retest_end);
-  if (retestEnd && isoOf(retestEnd) < isoOf(retestStart)) retestEnd = null;
+  if (retestEnd && isBefore(retestEnd, retestStart)) retestEnd = null;
 
   // The initial assessment: the summary's dates, else Plextrac's.
   let initialStart = parseIsoDate(answer.initial_start);
   let initialEnd = parseIsoDate(answer.initial_end);
-  if (initialStart && initialEnd && isoOf(initialEnd) < isoOf(initialStart)) initialEnd = null;
-  if (!initialStart) [initialStart, initialEnd] = [start, end];
-  if (initialStart && initialEnd && isoOf(initialEnd) < isoOf(initialStart)) initialEnd = null;
+  if (initialStart && initialEnd && isBefore(initialEnd, initialStart)) initialEnd = null;
+  if (!initialStart) {
+    [initialStart, initialEnd] = [start, end];
+    // A retest stated by month gets the initial assessment by month too, not
+    // Plextrac's exact dates beside it.
+    if (retestStart.d == null && initialStart) {
+      initialStart = monthOnly(initialStart);
+      initialEnd = initialEnd ? monthOnly(initialEnd) : null;
+    }
+  }
+  if (initialStart && initialEnd && isBefore(initialEnd, initialStart)) initialEnd = null;
 
   const words = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
   return {

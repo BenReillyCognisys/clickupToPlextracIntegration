@@ -20,6 +20,9 @@
 // another report's counts or screenshots — is caught.
 
 const assert = require('assert');
+
+// These tests cover filing; the release check (pipeline/release-qa) has its own tests.
+process.env.RELEASE_QA = 'false';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

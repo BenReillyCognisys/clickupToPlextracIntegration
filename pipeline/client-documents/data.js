@@ -25,6 +25,8 @@
 // Everything else - narratives, custom fields - is read by the templates themselves,
 // from the shapes Plextrac supplies (see their _lookup macros).
 
+const { variableValues, fillDeep } = require('../../lib/plextrac-variables');
+
 const REPORT_KEYS = [
   'name', 'start_date', 'end_date', 'tags',
   'custom_field', 'custom_fields', 'fields',
@@ -69,6 +71,28 @@ function startDateUs(value, tz = TZ) {
   if (value === null || value === undefined || String(value).trim() === '') return undefined;
   const date = new Date(/^\d+$/.test(String(value).trim()) ? Number(value) : value);
   return Number.isNaN(date.getTime()) ? undefined : exportDatetimeUs(date, tz);
+}
+
+// When the testing took place, by month (Cognisys reports give months, not days), from
+// the report's start and end dates in UK time - for the letter's introduction:
+//   "during November 2026", "between November and December 2026",
+//   "between December 2025 and January 2026"
+// undefined without a readable start date (the letter then uses its (MONTH YEAR)).
+function testingMonths(start, end, tz = TZ) {
+  const read = (v) => {
+    if (v === null || v === undefined || String(v).trim() === '') return null;
+    const d = new Date(/^\d+$/.test(String(v).trim()) ? Number(v) : v);
+    if (Number.isNaN(d.getTime())) return null;
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: tz, month: 'long', year: 'numeric' })
+      .formatToParts(d).map((p) => [p.type, p.value]));
+    return { month: parts.month, year: parts.year, key: `${parts.year}-${String(d.getUTCMonth()).padStart(2, '0')}`, time: d.getTime() };
+  };
+  const a = read(start);
+  if (!a) return undefined;
+  const b = read(end);
+  if (!b || b.time < a.time || (a.month === b.month && a.year === b.year)) return `during ${a.month} ${a.year}`;
+  if (a.year !== b.year) return `between ${a.month} ${a.year} and ${b.month} ${b.year}`;
+  return `between ${a.month} and ${b.month} ${b.year}`;
 }
 
 // listReportFindings answers with an array or { data: [...] } depending on version,
@@ -213,14 +237,19 @@ function reduceFullFinding(f) {
  */
 function templateContext({
   report, clientRecord, findings, exportedAt, detail = 'summary', retest = null,
-  posture = false, postureOverride = null,
+  posture = false, postureOverride = null, approvedCleanResult = false,
 }) {
   const REPORT_INFO = pick(report, REPORT_KEYS);
   REPORT_INFO.export_datetime_us = exportDatetimeUs(exportedAt);
   REPORT_INFO.issue_date = issueDateLong(exportedAt);
   if (retest) REPORT_INFO.retest = retest;
+  // A person approved the letter's "did not identify any security issues" wording
+  // (release check → Approve clean-result letter).
+  if (approvedCleanResult) REPORT_INFO.approved_clean_result = true;
   const startUs = startDateUs(report?.start_date);
   if (startUs) REPORT_INFO.start_date_us = startUs;
+  const months = testingMonths(report?.start_date, report?.end_date);
+  if (months) REPORT_INFO.testing_months = months;
   const included = bySeverity(findings);
   const FINDING_SUMMARY = findingSummary(included);
 
@@ -236,15 +265,23 @@ function templateContext({
     'key-points': (f) => pick(f, KEY_POINT_FINDING_KEYS),
   }[detail] || ((f) => pick(f, FINDING_KEYS));
 
+  // Plextrac's %%VARIABLES%% in the narratives and write-ups, filled as Plextrac's own
+  // exporter did (lib/plextrac-variables). Any it can't fill stay, for the release check.
+  const vars = variableValues({ report, clientName: clientRecord?.name });
+  for (const k of ['exec_summary', 'executive_summary']) {
+    if (REPORT_INFO[k] !== undefined) REPORT_INFO[k] = fillDeep(REPORT_INFO[k], vars);
+  }
+
   return printable({
     REPORT_INFO,
     CLIENT_INFO: pick(clientRecord, CLIENT_KEYS),
-    FINDINGS: included.map(reduce),
+    FINDINGS: included.map(reduce).map((f) => fillDeep(f, vars)),
     FINDING_SUMMARY,
   });
 }
 
 module.exports = {
+  testingMonths,
   REPORT_KEYS,
   CLIENT_KEYS,
   FINDING_KEYS,

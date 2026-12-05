@@ -64,6 +64,14 @@ app.post('/slack/commands',
   require('./routes/slack-command')
 );
 
+// Slack buttons (AI QA reverts, release-check holds). Raw body for signature
+// verification, like the commands above. Slack app → Interactivity → Request URL.
+app.post('/slack/interactions',
+  webhookLimiter,
+  express.raw({ type: 'application/x-www-form-urlencoded', limit: '256kb' }),
+  require('./routes/slack-interactions')
+);
+
 app.use(express.json());
 
 app.get('/', (req, res) => {
@@ -198,6 +206,10 @@ app.use('/api/deliveryflow', require('./routes/deliveryflow-portal'));
 // into the budget its /clickup and /api/deliveryflow calls share.
 const clientMergeLimiter = rateLimit({ windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false });
 app.use('/api/plextrac', clientMergeLimiter, require('./routes/client-merge'));
+
+// SFE-portal → the AI QA's runs and edits (the portal's "QA Edits" page): list runs,
+// read one, revert an edit or a whole run, start a run — see routes/qa-edits.js.
+app.use('/api/qa-edits', clientMergeLimiter, require('./routes/qa-edits'));
 // The weekly backup of the whole tenant (pipeline/plextrac-backup.js), for the portal's
 // Scheduling page:
 //   GET  /api/plextrac/backups/status           last run, run in progress, next run

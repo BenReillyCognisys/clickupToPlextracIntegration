@@ -11,9 +11,20 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "renderer"))
 
+import re  # noqa: E402
+
 import render  # noqa: E402
 
-render.render_pdf = lambda html, template_dir, options=None: b"%PDF-TEST\n" + html.encode("utf-8")
+
+def fake_render_pdf(html, template_dir, options=None, extract_text=False):
+    """(PDF bytes, pages): one "page" with the HTML's text, as the release check reads it."""
+    pages = None
+    if extract_text:
+        pages = [{"text": re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip(), "images": 0}]
+    return b"%PDF-TEST\n" + html.encode("utf-8"), pages
+
+
+render.render_pdf = fake_render_pdf
 
 if __name__ == "__main__":
     render.main()

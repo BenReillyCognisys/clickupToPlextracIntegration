@@ -229,16 +229,16 @@ const tableRows = (html) => [...scopeHtml(html).matchAll(/<tr>([\s\S]*?)<\/tr>/g
     assert.ok(one.includes('identified a total of 1 issue, which consists of 1 High.'));
   });
 
-  await test('only open findings are counted — Closed ones are left out, In Process and no status still count', async () => {
+  await test('every finding is counted, whatever its status - the same numbers as the full report', async () => {
     const html = await letterHtml({
       severities: ['Critical', 'High', 'High', 'Medium', 'Low', 'Low'],
       statuses: ['Closed', ' closed ', 'Open', 'In Process', '', 'CLOSED'],
     });
-    assert.ok(html.includes('identified a total of 3 issues, which consists of 1 High, 1 Medium and 1 Low.'), html);
+    assert.ok(html.includes('identified a total of 6 issues, which consists of 1 Critical, 2 High, 1 Medium and 2 Low.'), html);
   });
 
-  await test('every finding Closed leaves the red count placeholders, never "0 issues"', async () => {
-    const html = await letterHtml({ severities: ['High', 'Low'], statuses: ['Closed', 'Closed'] });
+  await test('no findings leaves the red count placeholders, never "0 issues"', async () => {
+    const html = await letterHtml({ severities: [], statuses: [] });
     assert.ok(html.includes('(TOTAL ISSUE COUNT)') && html.includes('(INSERT ISSUE COUNT HERE)'));
     assert.ok(!html.includes('0 issues'));
   });

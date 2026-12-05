@@ -6,18 +6,24 @@
     with its five placeholders filled from the PlexTrac report:
 
       (CLIENT NAME)            the PlexTrac client's name
-      (MONTH YEAR)             the month and year of the report's start date, e.g. "September 2026";
+      (MONTH YEAR)             when the testing took place, by month, from the report's start and
+                               end dates: "during November 2026", "between November and
+                               December 2026" (REPORT_INFO.testing_months); else the month and
+                               year of the start date, e.g. "September 2026";
                                the month it is exported when the report has no start date
       (LINKS and APP NAMES)    the Scope narrative's in-scope table, printed as PlexTrac
                                holds it (its own table, header row and colours)
-      (TOTAL ISSUE COUNT)      number of open findings, e.g. "9 issues" - findings
-                               Closed in PlexTrac are not counted (EXCLUDE_STATUSES)
+      (TOTAL ISSUE COUNT)      number of findings, e.g. "9 issues" - every finding,
+                               whatever its status, as in the full report (EXCLUDE_STATUSES)
       (INSERT ISSUE COUNT HERE) per-severity breakdown, e.g. "1 Critical, 2 High and 6 Low";
                                severities with no findings are left out
 
     Anything that cannot be resolved prints its original placeholder in red, so
     a letter never goes out with a silent gap. That includes a report with no
-    findings: the counts stay red rather than claiming "no issues".
+    findings: the counts stay red rather than claiming "no issues", and the
+    release check holds the letter until a person approves the clean-result
+    wording (CLEAN_RESULT_SENTENCE). Nothing red ever reaches a client: the release
+    check (pipeline/release-qa) holds any document that still has a placeholder.
 
     RETEST LETTERS. When the service finds that the report was retested (it reads
     the Executive Summary - pipeline/client-documents/retest.js), it sets
@@ -52,7 +58,8 @@
 {%- set COUNT_SEVERITIES    = ["Critical", "High", "Medium", "Low", "Informational"] -%}   {#- severities counted, in print order -#}
 {%- set NUMBERS_AS_WORDS    = false -%}             {#- true = "nine issues" rather than "9 issues" -#}
 {%- set EXCLUDE_FINDING_TITLES = [] -%}             {#- finding titles left out of the counts -#}
-{%- set EXCLUDE_STATUSES    = ["Closed"] -%}        {#- PlexTrac finding statuses left out of the counts (any case): the letter reports open issues only. "In Process" and a finding with no status still count. Set [] to count every finding. -#}
+{%- set EXCLUDE_STATUSES    = [] -%}                {#- PlexTrac finding statuses left out of the counts (any case). [] = every finding counts, Closed and Draft included, so the letter states the same numbers as the full report and the Executive Summary. Retest letters count Closed findings as remediated separately (RETEST_REMEDIATED_STATUSES). -#}
+{%- set CLEAN_RESULT_SENTENCE = "During the assessment, Cognisys Group did not identify any security issues." -%}   {#- printed only when a person has approved a letter for a report with no findings (REPORT_INFO.approved_clean_result, set by the release check's "Approve clean-result letter" button); otherwise a letter with nothing to count is held for a person to look at -#}
 {#- Retest letters only (REPORT_INFO.retest set). -#}
 {%- set RETEST_REMEDIATED_STATUSES = ["Closed"] -%}   {#- PlexTrac finding statuses that count as remediated on a retest (any case); every other status, or none, is still open -#}
 {%- set SIGNATORY_NAME      = "Ben Reilly" -%}
@@ -471,6 +478,9 @@ p { margin: 0; }
    CSS gives an empty paragraph no height, so each carries one line of it. */
 .loa-title { font-size: 12pt; font-weight: bold; text-align: center; }
 .loa-h     { font-size: 11pt; color: var(--blue); }
+/* A heading never ends a page: it moves over with what it introduces. */
+.loa-h, .hosts-head { break-after: avoid; page-break-after: avoid; }
+.keep      { break-inside: avoid; page-break-inside: avoid; }
 .sp-12     { height: 13.06pt; }   /* empty 12pt line */
 .sp-11     { height: 11.97pt; }   /* empty 11pt line */
 .sp-10     { height: 10.88pt; }   /* empty 10pt line */
@@ -549,7 +559,7 @@ custom fields:
 {%- if retest %}
 <p>Cognisys Group were engaged by {{ client_name }} to {% if retest.assessment %}perform {{ retest.assessment|e }}{% else %}identify potential security vulnerabilities that may compromise the confidentiality, integrity, and availability of the {{ client_name }} application{% endif %}. The initial assessment was performed {{ retest.initial_period|e if retest.initial_period else missing("(INITIAL ASSESSMENT DATES)") }}, followed by a retest {{ retest.retest_period|e if retest.retest_period else missing("(RETEST DATE)") }} to verify remediation.</p>
 {%- else %}
-<p>Cognisys Group were engaged by {{ client_name }} during {{ month_year }} to identify potential security vulnerabilities that may compromise the confidentiality, integrity, and availability of the {{ client_name }} application.</p>
+<p>Cognisys Group were engaged by {{ client_name }} {% if REPORT_INFO.testing_months %}{{ REPORT_INFO.testing_months|e }}{% else %}during {{ month_year }}{% endif %} to identify potential security vulnerabilities that may compromise the confidentiality, integrity, and availability of the {{ client_name }} application.</p>
 {%- endif %}
 <p class="sp-10"></p>
 <p>Cognisys Group performed this assessment under the guidelines provided in the quote for the engagement and in accordance with testing guidelines. This letter provides a high-level overview of the test performed by the security team and a summary of the results.{% if retest %} {{ CREST_LINE|e }}{% endif %}</p>
@@ -571,21 +581,27 @@ custom fields:
 {%- endif %}
 <p class="sp-10"></p>
 
+{#- The heading and the result sentence stay together on one page (.keep). -#}
+<div class="keep">
 <p class="loa-h">Summary of the Assessment Results</p>
 <p class="sp-10"></p>
 {#- No findings is left as the red placeholders rather than "no issues": an
     empty list is also what a context that failed to come through looks like,
-    and a letter must not attest to a clean result by accident. The same goes
-    for a report whose findings are all Closed: someone writes that letter by hand. -#}
+    and a letter must not attest to a clean result by accident. The release
+    check holds such a letter until a person approves the clean-result wording
+    (REPORT_INFO.approved_clean_result). -#}
 {%- if retest and rt.found %}
 <p>{{ retest_results }}</p>
 {%- elif retest %}
 <p>During the initial assessment, Cognisys Group identified a total of {{ missing("(TOTAL ISSUE COUNT)") }}, which consists of {{ missing("(INSERT ISSUE COUNT HERE)") }}.</p>
 {%- elif nn.total %}
 <p>During the assessment, Cognisys Group identified a total of {{ total_issues }}, which consists of {{ issue_breakdown }}.</p>
+{%- elif REPORT_INFO.approved_clean_result %}
+<p>{{ CLEAN_RESULT_SENTENCE|e }}</p>
 {%- else %}
 <p>During the assessment, Cognisys Group identified a total of {{ missing("(TOTAL ISSUE COUNT)") }}, which consists of {{ missing("(INSERT ISSUE COUNT HERE)") }}.</p>
 {%- endif %}
+</div>
 <p class="sp-10"></p>
 <p>It is important to note that this document represents a point-in-time evaluation of {{ client_name }} security posture. Security threats and attacker techniques evolve rapidly, and the results of this assessment are not intended to represent an endorsement of the adequacy of current security measures against future threats. This Letter of Attestation necessarily contains information in summary form and is therefore intended for general guidance only; it is not intended as a substitute for detailed research or the exercise of professional judgment. Any mention of effort or length of engagement is not intended to convey coverage; specifically, the Cognisys Group does not claim complete coverage of the target(s) of this document.</p>
 <p class="sp-11"></p>

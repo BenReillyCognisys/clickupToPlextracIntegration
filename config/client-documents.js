@@ -46,7 +46,7 @@ module.exports = [
   },
   {
     // Client name, the month issued, the hosts in the Scope narrative and the counts
-    // of the findings still open (Closed ones are left out), all filled by the template.
+    // of every finding (the same numbers as the full report), all filled by the template.
     // A retested report gets the retest version instead: issue date, both testing
     // periods, what was found and what was fixed, a named signatory and CREST.
     key: 'letter-of-attestation',
