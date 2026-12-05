@@ -64,6 +64,5 @@ field is optional here: without one, the files are named as a release names them
   `RELEASE_QA=false` skips it.
 
 Deleting needs the **Remove artifacts** permission on the API account's Plextrac role
-(Tiberius API had Add and Download but not Remove on 5 Dec 2026: Plextrac answers
-403 "Unauthorized!"). Without it the new PDFs are still attached and the old ones are
-listed as not deleted.
+(granted 5 Dec 2026). If it's ever removed, Plextrac answers 403 "Unauthorized!": the
+new PDFs are still attached and the old ones are listed as not deleted.
