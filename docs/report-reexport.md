@@ -42,3 +42,28 @@ and the export is given no Slack channel, so even its problem notice isn't poste
 Problems are printed to the console, and the script exits 1.
 
 Code: `pipeline/report-reexport.js`. Tests: `tests/report-reexport.test.js`.
+
+## Replacing a report's PDFs: `scripts/regenerate-pdfs.js`
+
+```
+node scripts/regenerate-pdfs.js https://cognisys.plextrac.com/client/84719/report/497715923
+```
+
+The same re-export, then the report's old artifacts are removed, so the Artifacts tab
+holds only the new full report, executive summary and letter of attestation. It lists
+what is on the report and asks before going ahead (`--yes` to skip; it won't run
+unattended without it). Other options: `--no-drive`, `--version 1.2`. The Version
+field is optional here: without one, the files are named as a release names them.
+
+- The old artifacts are deleted only **after** the new PDFs are attached, so a failed
+  render never leaves the report empty.
+- If a document isn't attached (it failed, or the release check held it: it then goes
+  to Drive and Slack, not Plextrac), the old copy of that document is kept and the rest
+  are still replaced. Drive keeps every earlier file either way.
+- The release check runs as on release, using the Anthropic API key (roughly 20-40p).
+  `RELEASE_QA=false` skips it.
+
+Deleting needs the **Remove artifacts** permission on the API account's Plextrac role
+(Tiberius API had Add and Download but not Remove on 5 Dec 2026: Plextrac answers
+403 "Unauthorized!"). Without it the new PDFs are still attached and the old ones are
+listed as not deleted.

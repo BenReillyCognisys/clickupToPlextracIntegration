@@ -62,9 +62,10 @@ function reportVersion(report) {
 /**
  * Loads what a re-export needs to know before anything is made: the client and report
  * names and the version. `version` overrides the report's own Version field.
- * Throws if the report can't be loaded, belongs to another client, or has no version.
+ * Throws if the report can't be loaded, belongs to another client, or has no version
+ * (unless `requireVersion` is false: the files are then named as a release names them).
  */
-async function prepareReexport({ clientId, reportId, version: override = null }) {
+async function prepareReexport({ clientId, reportId, version: override = null, requireVersion = true }) {
   const [report, clientRecord] = await Promise.all([
     api.getReport(clientId, reportId),
     api.getClient(clientId),
@@ -76,7 +77,7 @@ async function prepareReexport({ clientId, reportId, version: override = null })
 
   const fromReport = reportVersion(report);
   const version = override != null ? versionLabel(override) : fromReport;
-  if (!version) {
+  if (!version && (requireVersion || override != null)) {
     throw new Error(override != null
       ? `--version "${override}" is not a usable version`
       : 'the report has no Version set. Fill in its Version field in Plextrac, or pass --version');
@@ -87,8 +88,8 @@ async function prepareReexport({ clientId, reportId, version: override = null })
     reportId: String(reportId),
     clientName: fields.clientNameFromRecord(clientRecord, `Client ${clientId}`),
     reportName: report.name || `Report ${reportId}`,
-    version,
-    versionSource: override != null ? 'set' : 'report',
+    version: version || null,
+    versionSource: override != null ? 'set' : version ? 'report' : 'none',
   };
 }
 
