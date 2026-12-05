@@ -129,10 +129,10 @@ const sourceOf = (doc) => (doc.retest ? 'retest' : detailOf(doc));
  * Executive Summary says the report was retested. `notices` carries the reason when it
  * couldn't be told, for the release's Slack thread; the letter is then the standard one.
  */
-async function retestContext({ reportId, loaded, exportedAt, approvedCleanResult = false }) {
+async function retestContext({ reportId, loaded, exportedAt, approvedCleanResult = false, documentDate = null }) {
   const read = await retest.readRetest({ report: loaded.report, clientName: loaded.clientRecord?.name, reportId });
   return {
-    context: data.templateContext({ ...loaded, exportedAt, retest: read.retest, approvedCleanResult }),
+    context: data.templateContext({ ...loaded, exportedAt, retest: read.retest, approvedCleanResult, documentDate }),
     notices: read.notice ? [read.notice] : [],
   };
 }
@@ -164,14 +164,14 @@ async function loadFullFindings({ clientId, reportId, findings, then = (full) =>
  * inlined. `missing` lists the screenshots that could not be printed. Each finding's
  * screenshots are fetched as soon as that finding is, not after all of them.
  */
-async function fullReportContext({ clientId, reportId, loaded, exportedAt }) {
+async function fullReportContext({ clientId, reportId, loaded, exportedAt, documentDate = null }) {
   const fetcher = images.screenshotFetcher();
   const shots = await loadFullFindings({
     clientId, reportId, findings: loaded.findings,
     then: (full) => images.inlineScreenshots([data.reduceFullFinding(full)], { fetcher }),
   });
   return {
-    context: data.templateContext({ ...loaded, findings: shots.flatMap((s) => s.findings), exportedAt, detail: 'full' }),
+    context: data.templateContext({ ...loaded, findings: shots.flatMap((s) => s.findings), exportedAt, detail: 'full', documentDate }),
     screenshots: {
       inlined: shots.reduce((n, s) => n + s.inlined, 0),
       missing: shots.flatMap((s) => s.missing),
@@ -239,6 +239,8 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output, ve
  *                                       clean-result wording (pipeline/release-qa)
  * @param {string|null} [args.version]    the report's version, added to every filename
  *                                       ("... <timestamp> version 1.2.pdf") - manual re-exports
+ * @param {Date|null} [args.documentDate]  the date printed in the documents (issue date),
+ *                                       instead of exportedAt; filenames keep exportedAt
  * @returns {Promise<Array<Promise<{doc, ok: boolean, buffer?: Buffer, filename?: string,
  *   warnings?: string[], notices?: string[], screenshots?: object, error?: string}>>>}
  *   one promise per active document, in config order, each settling when that document
@@ -251,21 +253,21 @@ async function makeDocument({ doc, data: ready, reportId, exportedAt, output, ve
  */
 async function startClientDocuments({
   clientId, reportId, exportedAt, documents, output = 'pdf', respectSwitches = true, version = null,
-  approvedCleanResult = false,
+  approvedCleanResult = false, documentDate = null,
 }) {
   const docs = activeDocuments(documents, { reportId, respectSwitches });
   if (!docs.length) return [];
 
   const loaded = await loadReportData({ clientId, reportId });
-  const sources = { summary: Promise.resolve({ context: data.templateContext({ ...loaded, exportedAt, approvedCleanResult }) }) };
+  const sources = { summary: Promise.resolve({ context: data.templateContext({ ...loaded, exportedAt, approvedCleanResult, documentDate }) }) };
   // The full findings only when a document needs them — they are one Plextrac call per
   // finding plus every screenshot.
   if (docs.some((doc) => detailOf(doc) === 'full')) {
-    sources.full = fullReportContext({ clientId, reportId, loaded, exportedAt });
+    sources.full = fullReportContext({ clientId, reportId, loaded, exportedAt, documentDate });
   }
   // Whether it was a retest only when the letter is being made: it's a Claude call.
   if (docs.some((doc) => doc.retest)) {
-    sources.retest = retestContext({ reportId, loaded, exportedAt, approvedCleanResult });
+    sources.retest = retestContext({ reportId, loaded, exportedAt, approvedCleanResult, documentDate });
   }
 
   return docs.map((doc) => makeDocument({ doc, data: sources[sourceOf(doc)], reportId, exportedAt, output, version }));

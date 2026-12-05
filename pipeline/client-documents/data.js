@@ -223,6 +223,8 @@ function reduceFullFinding(f) {
  * @param {Array}  args.findings      normalised list rows ('summary') or full finding
  *                                    records ('full')
  * @param {Date}   args.exportedAt    the release's export time (issue date)
+ * @param {Date|null} [args.documentDate]  the date the documents carry instead
+ *                                    (scripts/regenerate-pdfs.js: end date + 7 days)
  * @param {'summary'|'key-points'|'full'} [args.detail='summary']  how much of each
  *                                    finding to pass: FINDING_KEYS,
  *                                    KEY_POINT_FINDING_KEYS or FULL_FINDING_KEYS
@@ -237,11 +239,12 @@ function reduceFullFinding(f) {
  */
 function templateContext({
   report, clientRecord, findings, exportedAt, detail = 'summary', retest = null,
-  posture = false, postureOverride = null, approvedCleanResult = false,
+  posture = false, postureOverride = null, approvedCleanResult = false, documentDate = null,
 }) {
   const REPORT_INFO = pick(report, REPORT_KEYS);
-  REPORT_INFO.export_datetime_us = exportDatetimeUs(exportedAt);
-  REPORT_INFO.issue_date = issueDateLong(exportedAt);
+  const dated = documentDate || exportedAt;
+  REPORT_INFO.export_datetime_us = exportDatetimeUs(dated);
+  REPORT_INFO.issue_date = issueDateLong(dated);
   if (retest) REPORT_INFO.retest = retest;
   // A person approved the letter's "did not identify any security issues" wording
   // (release check → Approve clean-result letter).

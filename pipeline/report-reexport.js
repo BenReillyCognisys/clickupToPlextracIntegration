@@ -98,7 +98,7 @@ async function prepareReexport({ clientId, reportId, version: override = null, r
  * version in every filename. `drive: false` uploads to Plextrac only.
  * Resolves to runReleaseExports' { summary, problems }. Never posts to Slack or emails.
  */
-async function runReexport(prepared, { drive = true } = {}) {
+async function runReexport(prepared, { drive = true, documentDate = null } = {}) {
   return runReleaseExports({
     clientId: prepared.clientId,
     reportId: prepared.reportId,
@@ -107,6 +107,7 @@ async function runReexport(prepared, { drive = true } = {}) {
     version: prepared.version,
     reason: `manual re-export (version ${prepared.version})`,
     drive,
+    documentDate,
     // No channel or thread: nothing is posted to Slack.
     channel: null,
     threadTs: null,

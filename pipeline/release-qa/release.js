@@ -135,6 +135,7 @@ async function fileCheckedRelease({
         hold = await store.createHold({
           report_id: String(job.reportId), client_id: String(job.clientId), client_name: job.clientName, report_name: job.reportName,
           version: job.version ?? null, reason, exported_at: job.exportedAt, folder_id: folderId,
+          document_date: job.documentDate || null,
           documents: entries, cost: check.cost, notes: check.notes, slack: { channel, ts: threadTs },
         });
       }
@@ -235,10 +236,13 @@ async function rerender(hold, keys, { store, title }) {
     const job = {
       clientId: previous.client_id, reportId: previous.report_id, clientName: previous.client_name,
       reportName: previous.report_name, version: previous.version, exportedAt,
+      documentDate: previous.document_date ? new Date(previous.document_date) : null,
     };
     const made = await Promise.all(await clientDocuments.startClientDocuments({
       clientId: job.clientId, reportId: job.reportId, exportedAt, documents: docsFor(keys),
       version: previous.version, approvedCleanResult: Boolean(previous.approved_clean_result),
+      // A held document re-made from its buttons keeps the date it was first made with.
+      documentDate: previous.document_date ? new Date(previous.document_date) : null,
     }));
     const problems = made.filter((d) => !d.ok).map((d) => `${d.doc.name}: ${d.error}`);
     const ok = made.filter((d) => d.ok);

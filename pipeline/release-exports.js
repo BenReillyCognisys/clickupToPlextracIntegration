@@ -70,12 +70,14 @@ const plextracReportUrl = (clientId, reportId) => `${PLEXTRAC_BASE}/client/${cli
  *                                   manual re-exports (pipeline/report-reexport.js)
  * @param {string} [args.reason='release']  what made the files, for the Plextrac artifact description
  * @param {boolean} [args.drive=true]  false = file on Plextrac only, not in Drive
+ * @param {Date|null} [args.documentDate]  the date printed in the documents instead of
+ *                                   the export time (scripts/regenerate-pdfs.js)
  * @returns {Promise<{summary: object, problems: string[], held: string[]}>}  held: the
  *   documents the release check kept off Plextrac (posted in the thread with buttons)
  */
 async function runReleaseExports({
   clientId, reportId, clientName, reportName, channel, threadTs,
-  version = null, reason = 'release', drive = true,
+  version = null, reason = 'release', drive = true, documentDate = null,
 }) {
   return withTaskLock(`release-exports:${reportId}`, async () => {
     const startedAt = new Date();
@@ -119,7 +121,7 @@ async function runReleaseExports({
 
       // 2. Make the documents: the full report, the executive summary, the letter —
       // each rendering on its own as soon as its data is in.
-      const documents = await clientDocuments.startClientDocuments({ ...job, version }).catch((err) => {
+      const documents = await clientDocuments.startClientDocuments({ ...job, version, documentDate }).catch((err) => {
         log.error('Release export: documents FAILED', { report_id: reportId, reason: err.message });
         problems.push(`The report documents could not be generated: ${err.message}`);
         return [];
@@ -173,7 +175,7 @@ async function runReleaseExports({
       const ready = made.filter(Boolean); // config order
       if (checking && ready.length) {
         const out = await releaseQa.fileCheckedRelease({
-          job: { ...job, version }, documents: ready, folderId, reason, channel, threadTs,
+          job: { ...job, version, documentDate }, documents: ready, folderId, reason, channel, threadTs,
         });
         for (const e of out.entries) {
           if (e.drive_file && e.status !== 'held') filed.drive++;

@@ -119,6 +119,13 @@ const facts = () => ({ report: fx.report, clientRecord: fx.clientRecord, finding
     eq(ctx().REPORT_INFO.export_datetime_us, '09-26-2026 14:30');
   });
 
+  await test('a documentDate dates the documents instead of the export time (regenerate-pdfs)', () => {
+    const dated = data.templateContext({ ...facts(), documentDate: new Date('2026-11-17T12:00:00Z') }).REPORT_INFO;
+    eq(dated.export_datetime_us, '11-17-2026 12:00');
+    eq(dated.issue_date, '17 November 2026');
+    eq(data.templateContext({ ...facts(), documentDate: null }).REPORT_INFO.export_datetime_us, '09-26-2026 14:30');
+  });
+
   await test('start date in the same shape, UK time; left out when blank or unreadable', () => {
     eq(ctx().REPORT_INFO.start_date_us, '09-01-2026 01:00');
     eq(data.startDateUs('2026-08-31T23:00:00.000Z'), '09-01-2026 00:00');

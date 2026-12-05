@@ -60,6 +60,12 @@ field is optional here: without one, the files are named as a release names them
 - If a document isn't attached (it failed, or the release check held it: it then goes
   to Drive and Slack, not Plextrac), the old copy of that document is kept and the rest
   are still replaced. Drive keeps every earlier file either way.
+- The documents are **dated 7 days after the report's end date** (Plextrac's end date,
+  UK time): the covers and a retest letter's issue date. Filenames, artifact
+  descriptions and the Drive folder keep the real time. With no end date, or one that
+  won't read, they are dated today and a boxed warning is printed before and after the
+  run. A date still in the future is used, with the same warning. A held document
+  re-made from its Slack buttons keeps the date it was first made with.
 - The release check runs as on release, using the Anthropic API key (roughly 20-40p).
   `RELEASE_QA=false` skips it.
 
